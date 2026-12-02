@@ -101,9 +101,14 @@ app.command(name="discover")(discover_jobs)
 @app.command()
 def apply(
     queue: str = typer.Option("queue.json", help="Queue file from `discover`"),
+    one_at_a_time: bool = typer.Option(False, "--one-at-a-time",
+                                       help="Wait for you after each form before the next"),
     config: str = "secret.yaml",
 ):
-    """Fill each job to the submit page and STOP for your review. Never submits."""
+    """Fill each job in its own tab and STOP before submit. Never submits.
+
+    Forms are filled one after another without waiting for you; finish and submit the open
+    tabs in any order (runner.max_open_tabs caps how many wait at once)."""
     cfg = load_config(config)
     profile = cfg.get("profile", {})
     answers = cfg.get("answers", {})
@@ -117,10 +122,10 @@ def apply(
                       "Set profile.resume_path (or each track's `resume`) in secret.yaml.")
         raise typer.Exit(1)
     console.print(
-        "[bold]JobRollo is human-gated.[/] It will fill each form and stop at submit.\n"
-        "You review and submit every application yourself.\n"
+        "[bold]JobRollo is human-gated.[/] It fills each form in its own tab and stops before "
+        "submit.\nYou review and submit every application yourself, in any order.\n"
     )
-    run(jobs, profile, answers, llm, cfg)
+    run(jobs, profile, answers, llm, cfg, one_at_a_time=one_at_a_time)
 
 
 def apply_preset(cfg: dict, p: dict) -> None:

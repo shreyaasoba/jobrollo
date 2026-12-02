@@ -51,6 +51,22 @@ CONSENT = re.compile(r"\bconsent|\bdo you agree|\bi agree\b|\bagree to\b|\brecor
                      re.IGNORECASE)
 
 
+def salary_for(rules: list[dict], country: str, location: str) -> str | None:
+    """The salary answer for a job, from `salary_by_location` in secret.yaml: the first rule
+    whose `country` matches (if set) and whose `match` terms appear in the job's location
+    (if set) wins. None when no rule applies, so the answer bank (or ASK_HUMAN) decides."""
+    loc = (location or "").lower()
+    for r in rules or []:
+        if r.get("country") and r["country"] != country:
+            continue
+        terms = r.get("match") or []
+        if terms and not any(t.lower() in loc for t in terms):
+            continue
+        if r.get("answer"):
+            return str(r["answer"])
+    return None
+
+
 def load_json(path: str) -> dict:
     with open(path) as f:
         return json.load(f)

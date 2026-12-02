@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import time
+from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
 
 from rich.console import Console
@@ -18,24 +19,48 @@ from rich.panel import Panel
 
 from . import learned
 from .agent import Agent
+from .answers import salary_for
 from .tracker import Tracker
 
 console = Console()
 
 
-def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict) -> None:
+@dataclass
+class Tab:
+    """An application left open in its own tab, waiting for the person."""
+    job: dict
+    page: object
+    watch: list[str] = field(default_factory=list)      # flagged labels to capture answers from
+    snapshot: dict[str, str] = field(default_factory=dict)
+    manual: bool = False
+    n: int = 0
+
+
+def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
+        one_at_a_time: bool = False) -> None:
+    """Fill every job, each in its own tab, without waiting for the person between jobs.
+
+    While she finishes flagged questions and submits in one tab, the next form is filled in
+    another. Open tabs are checked every couple of seconds: a thank-you page records the job
+    as submitted (and saves the answers she typed); a closed tab records it as closed.
+    `runner.max_open_tabs` (default 5) caps how many wait at once; `one_at_a_time` restores
+    the old fill → wait → next flow.
+    """
     # Imported lazily so `discover`/`check` work without Playwright installed.
     from playwright.sync_api import sync_playwright
 
     b = cfg.get("browser", {})
+    r_cfg = cfg.get("runner", {})
+    max_tabs = 1 if one_at_a_time else max(1, int(r_cfg.get("max_open_tabs", 5)))
     tracker = Tracker(cfg.get("tracker_path", "tracker.json"))
     if any(j.get("apply_mode") != "manual" for j in jobs):
         warm_up(llm)
     agent = Agent(llm, resume_path=profile.get("resume_path", ""),
-                  step_budget=cfg.get("runner", {}).get("step_budget", 60),
+                  step_budget=r_cfg.get("step_budget", 60),
                   log=lambda m: console.print(m, highlight=False))
     upload_name = (cfg.get("batch") or {}).get("upload_filename")
     gh_slugs = _greenhouse_slugs(cfg)
+    board = TabBoard(tracker)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=b.get("headless", False),
@@ -43,84 +68,181 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict) -> None:
         context = browser.new_context(accept_downloads=True)
 
         for i, job in enumerate(jobs, 1):
+            if len(board.tabs) >= max_tabs:
+                console.print(f"[yellow]{len(board.tabs)} application(s) are waiting for you "
+                              f"(limit {max_tabs}). Finish or close one to continue.[/]")
+                board.wait(until_below=max_tabs)
             console.rule(f"[bold]{i}/{len(jobs)}  {job.get('company','')} — {job.get('title','')}")
-            resume = upload_copy(job.get("resume_path") or profile.get("resume_path", ""),
-                                 upload_name, job.get("track", "default"))
-            agent.resume_path = resume
-            page = context.new_page()
-            if job.get("apply_mode") == "manual":
-                try:
-                    page.goto(job["url"], wait_until="domcontentloaded", timeout=45000)
-                except Exception as e:  # noqa: BLE001
-                    console.print(f"[red]Couldn't open the page ({e}). URL: {job['url']}")
-                console.print("[yellow]Not a Greenhouse/Lever/Ashby form — JobRollo can't fill "
-                              f"this one.[/] Apply by hand with:\n  {resume}")
-                tracker.record(job, status="manual_opened", resume=resume)
-                console.print("Press [bold]Enter[/] when done (or 's' to skip)…")
-                if input("> ").strip().lower() == "s":
-                    tracker.record(job, status="skipped_by_user")
-                page.close()
-                continue
-            job_profile = {**profile, "applying_to": {
-                "company": job.get("company", ""), "title": job.get("title", ""),
-                "country": job.get("country", ""),
-                "description": job.get("description", "")[:3000]}}
-            job_answers = {**answers,
-                           **(cfg.get("answers_by_country") or {}).get(job.get("country"), {}),
-                           "_learned": learned.for_country(learned.load(), job.get("country"))}
-            try:
-                page.goto(form_url(job, gh_slugs), wait_until="domcontentloaded", timeout=45000)
-                _dismiss_cookies(page)
-                # Wait for the (often client-side-rendered) form before the agent looks.
-                try:
-                    page.wait_for_selector("input, textarea, select", timeout=15000)
-                    page.wait_for_timeout(800)
-                except Exception:
-                    pass
-                console.print("[dim]Filling the form (one line per field; answers the AI drafts "
-                              "take ~10-60s each)…[/]")
-                result = agent.run(page, job_profile, job_answers)
-            except Exception as e:  # noqa: BLE001
-                if _looks_submitted(page):
-                    console.print("[green]Looks like you already submitted this one — recorded "
-                                  "as submitted.[/] (Next time, wait for the result box first.)")
-                    tracker.record(job, status="submitted_by_user", note="submitted mid-fill")
-                else:
-                    console.print(f"[red]Error: {e}")
-                    tracker.record(job, status="error", note=str(e))
-                    console.print("Finish this one by hand in the browser if you like, then "
-                                  "press [bold]Enter[/] to continue…")
-                    input("> ")
-                page.close()
-                continue
-
-            _report(result)
-            tracker.record(job, status="filled_parked", steps=result.steps,
-                           filled=result.filled,
-                           flagged=[f.label for f in result.flagged],
-                           resume=result.resume_attached,
-                           stopped=result.stopped_reason)
-
-            console.print(
-                "\n[bold cyan]✅ READY — review the form in the browser, then submit it yourself.[/]\n"
-                "Press [bold]Enter[/] when done (or 's' to skip)…\a"
-            )
-            typed, snapshot = _wait_for_enter(page, [f.label for f in result.flagged])
-            if typed.lower() == "s":
-                tracker.record(job, status="skipped_by_user")
-            else:
-                tracker.record(job, status="submitted_by_user")
-                saved = learned.save(snapshot, job.get("country", ""), job.get("company", ""))
-                if saved:
-                    console.print(f"[green]Saved {len(saved)} of your answers for next time:[/] "
-                                  + "; ".join(saved) + f"  [dim]({learned.PATH})[/]")
-            page.close()
-
+            tab = _fill_one(job, i, context, agent, profile, answers, cfg, upload_name, gh_slugs,
+                            tracker)
+            if tab:
+                board.add(tab)
+            board.poll()
             if i < len(jobs):
-                time.sleep(b.get("throttle_between_jobs_s", 30))
+                board.wait(seconds=b.get("throttle_between_jobs_s", 20))
 
+        if board.tabs:
+            console.print("\n[bold cyan]All forms are filled.[/] Finish and submit the open tabs in "
+                          "any order; each is recorded when its thank-you page appears.")
+            board.wait()
         browser.close()
     console.print(f"\n[green]Done. Tracker: {tracker.path}[/]")
+
+
+def _fill_one(job, n, context, agent, profile, answers, cfg, upload_name, gh_slugs,
+              tracker) -> Tab | None:
+    resume = upload_copy(job.get("resume_path") or profile.get("resume_path", ""),
+                         upload_name, job.get("track", "default"))
+    agent.resume_path = resume
+    page = context.new_page()
+    if job.get("apply_mode") == "manual":
+        try:
+            page.goto(job["url"], wait_until="domcontentloaded", timeout=45000)
+        except Exception as e:  # noqa: BLE001
+            console.print(f"[red]Couldn't open the page ({e}). URL: {job['url']}")
+        console.print(f"[yellow]Not a Greenhouse/Lever/Ashby form — apply by hand in tab {n}[/] "
+                      f"with:\n  {resume}")
+        tracker.record(job, status="manual_opened", resume=resume)
+        return Tab(job, page, manual=True, n=n)
+
+    country = job.get("country", "")
+    job_profile = {**profile, "applying_to": {
+        "company": job.get("company", ""), "title": job.get("title", ""),
+        "country": country, "location": job.get("location", ""),
+        "description": job.get("description", "")[:3000]}}
+    job_answers = {**answers,
+                   **(cfg.get("answers_by_country") or {}).get(country, {}),
+                   "_learned": learned.for_country(learned.load(), country)}
+    salary = salary_for(cfg.get("salary_by_location") or [], country, job.get("location", ""))
+    if salary:
+        job_answers["salary_expectation"] = salary
+    try:
+        page.goto(form_url(job, gh_slugs), wait_until="domcontentloaded", timeout=45000)
+        _dismiss_cookies(page)
+        # Wait for the (often client-side-rendered) form before the agent looks.
+        try:
+            page.wait_for_selector("input, textarea, select", timeout=15000)
+            page.wait_for_timeout(800)
+        except Exception:
+            pass
+        console.print("[dim]Filling the form (one line per field; answers the AI drafts "
+                      "take ~10-60s each)…[/]")
+        result = agent.run(page, job_profile, job_answers)
+    except Exception as e:  # noqa: BLE001
+        if _looks_submitted(page):
+            console.print("[green]Looks like you already submitted this one — recorded.[/]")
+            tracker.record(job, status="submitted_by_user", note="submitted mid-fill")
+            page.close()
+            return None
+        console.print(f"[red]Error: {e}[/] — finish it by hand in tab {n} if you like.")
+        tracker.record(job, status="error", note=str(e))
+        return Tab(job, page, n=n)
+
+    _report(result)
+    tracker.record(job, status="filled_parked", steps=result.steps, filled=result.filled,
+                   flagged=[f.label for f in result.flagged], resume=result.resume_attached,
+                   stopped=result.stopped_reason)
+    left = len(result.flagged)
+    console.print(f"[bold cyan]✅ Tab {n} ready[/] — "
+                  + (f"{left} question(s) left for you. " if left else "nothing left for you. ")
+                  + "Review and submit it whenever you like; JobRollo moves on to the next job.")
+    return Tab(job, page, watch=[f.label for f in result.flagged], n=n)
+
+
+class TabBoard:
+    """Watches the open application tabs and records what the person did in each."""
+
+    def __init__(self, tracker, interval: float = 2.0):
+        self.tracker, self.interval, self.tabs = tracker, interval, []
+
+    def add(self, tab: Tab) -> None:
+        self.tabs.append(tab)
+
+    def poll(self) -> None:
+        """One pass over the tabs: capture typed answers, record submitted / closed ones."""
+        for tab in list(self.tabs):
+            job, page = tab.job, tab.page
+            name = f"tab {tab.n} ({job.get('company', '')})"
+            if page.is_closed():
+                status = "manual_closed" if tab.manual else "closed_by_user"
+                self.tracker.record(job, status=status)
+                console.print(f"[dim]{name} closed — recorded as {status.replace('_', ' ')}.[/]")
+                self.tabs.remove(tab)
+                continue
+            if _looks_submitted(page):
+                self.tracker.record(job, status="submitted_by_user")
+                msg = f"[green]✔ {name} submitted — recorded.[/]"
+                if tab.snapshot:
+                    saved = learned.save(tab.snapshot, job.get("country", ""),
+                                         job.get("company", ""))
+                    if saved:
+                        msg += f" Saved {len(saved)} of your answers for next time."
+                console.print(msg)
+                try:
+                    page.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.tabs.remove(tab)
+                continue
+            if tab.watch:
+                tab.snapshot.update(_capture(page, tab.watch))
+
+    def wait(self, until_below: int | None = None, seconds: float | None = None) -> None:
+        """Keep polling: until fewer than `until_below` tabs are open, for `seconds`, or (with
+        neither) until every tab is done. Typing `q` + Enter stops waiting early."""
+        import select
+        import sys
+
+        deadline = time.monotonic() + seconds if seconds is not None else None
+        interactive = sys.stdin.isatty() and hasattr(select, "select")
+        if seconds is None and self.tabs:
+            console.print("[dim]Waiting for you… (press Enter for status, q + Enter to stop "
+                          "waiting)[/]")
+        while self.tabs:
+            self.poll()
+            if until_below is not None and len(self.tabs) < until_below:
+                return
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            if not self.tabs:
+                return
+            if interactive:
+                ready, _, _ = select.select([sys.stdin], [], [], self.interval)
+                if ready:
+                    typed = sys.stdin.readline().strip().lower()
+                    if typed == "q":
+                        self._stop_waiting()
+                        return
+                    self.status()
+            else:
+                time.sleep(self.interval)
+
+    def status(self) -> None:
+        for tab in self.tabs:
+            what = "apply by hand" if tab.manual else f"{len(tab.watch)} question(s) for you"
+            console.print(f"  tab {tab.n}: {tab.job.get('company', '')} — "
+                          f"{tab.job.get('title', '')} ({what})")
+
+    def _stop_waiting(self) -> None:
+        console.print(f"[yellow]Stopped waiting; {len(self.tabs)} tab(s) left as filled, not "
+                      "submitted.[/]")
+        self.tabs.clear()
+
+
+def _capture(page, watch_labels: list[str]) -> dict[str, str]:
+    """The answers currently typed into the watched (flagged) fields."""
+    from .agent.perception import perceive
+
+    wanted = {learned.norm(label): label for label in watch_labels if label.strip()}
+    out: dict[str, str] = {}
+    try:
+        for f in perceive(page).fields:
+            key = learned.norm(f.label)
+            if key in wanted and f.value.strip():
+                out[wanted[key]] = f.value.strip()
+    except Exception:  # noqa: BLE001 — page navigating or closed; keep what we had
+        pass
+    return out
 
 
 def available_gb() -> float | None:
@@ -193,35 +315,6 @@ def upload_copy(path: str, name: str | None, track: str) -> str:
     dest = os.path.join(dest_dir, name)
     shutil.copyfile(path, dest)
     return os.path.abspath(dest)
-
-
-def _wait_for_enter(page, watch_labels: list[str]) -> tuple[str, dict[str, str]]:
-    """Wait for Enter while re-reading the form every couple of seconds, so the answers the
-    person types into flagged fields are captured before Submit navigates the page away."""
-    import select
-    import sys
-
-    from .agent.perception import perceive
-
-    wanted = {learned.norm(label): label for label in watch_labels if label.strip()}
-    snapshot: dict[str, str] = {}
-    if not wanted or not sys.stdin.isatty() or not hasattr(select, "select"):
-        return input("> ").strip(), snapshot
-    print("> ", end="", flush=True)
-    while True:
-        try:
-            ready, _, _ = select.select([sys.stdin], [], [], 2.0)
-        except (OSError, ValueError):
-            return input().strip(), snapshot
-        if ready:
-            return sys.stdin.readline().strip(), snapshot
-        try:
-            for f in perceive(page).fields:
-                key = learned.norm(f.label)
-                if key in wanted and f.value.strip():
-                    snapshot[wanted[key]] = f.value.strip()
-        except Exception:  # noqa: BLE001 — page navigated (submitted) or closed; keep last snapshot
-            pass
 
 
 SUBMITTED_TEXT = re.compile(
