@@ -213,3 +213,20 @@ def test_parse_us_xlsx_counts_new_and_transfer_approvals(tmp_path):
     wb.save(f)
     out = parse_us(f.read_bytes())
     assert out == {"acme health": {"name": "Acme Health Inc", "years": {"2026": 5}}}
+
+
+def test_us_sponsors_only_keeps_h1b_sponsors_and_cap_exempt():
+    jobs = [_job("H1B Co"), _job("Zero Co"), _job("Unknown Co"),
+            _job("University of Somewhere", tags=["nonprofit"]),
+            _job("UK Firm", "London")]
+    regs = {"US": Register("US", {
+        normalize("H1B Co Inc"): {"name": "H1B Co Inc", "approvals": 4, "latest_year": "2026"},
+        normalize("Zero Co LLC"): {"name": "Zero Co LLC", "approvals": 0, "latest_year": "2026"}},
+        NOW.isoformat())}
+    cfg = {**CFG, "batch": {**CFG["batch"], "us_sponsors_only": True}}
+    picked, _, rejected = build_batch(jobs, cfg, set(), now=NOW, sponsors=regs)
+    assert sorted(j["company"] for j in picked) == ["H1B Co", "UK Firm", "University of Somewhere"]
+    assert rejected["US: no H-1B approvals and not cap-exempt"] == 2
+    # Without the H-1B data loaded, nothing is dropped.
+    picked, _, _ = build_batch(jobs, cfg, set(), now=NOW, sponsors={})
+    assert len(picked) == 5

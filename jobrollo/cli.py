@@ -204,6 +204,9 @@ def batch(
     regs = sponsor_data.ensure_fresh(b["countries"], b["sponsor_data_dir"],
                                      b["sponsor_max_age_days"],
                                      log=lambda m: console.print(f"[dim]{m}[/]"))
+    if "US" in b["countries"] and "US" not in regs and b["us_sponsors_only"]:
+        console.print("[yellow]No US H-1B data: US roles are NOT filtered to H-1B sponsors / "
+                      "cap-exempt employers this run. Run `jobrollo sponsors import-us FILE`.[/]")
     if "NL" in b["countries"] and "NL" not in regs and b["nl_require_sponsor"]:
         console.print("[yellow]No IND sponsor register: NL roles are NOT filtered by sponsor "
                       "this run. Try `jobrollo sponsors refresh`.[/]")

@@ -40,6 +40,7 @@ DEFAULTS = {
                              # off by default: they're kept and labelled "contract: …"
     "startups_only": False,  # keep only size=startup companies (tag or posting evidence)
     "nl_require_sponsor": True,   # NL: only IND recognised sponsors (when the register is loaded)
+    "us_sponsors_only": False,    # US: only employers with H-1B approvals or cap-exempt ones
     "uk_sponsor_boost": 10,  # UK: on the Home Office licensed-sponsor register
     "h1b_boost": 10,         # US: H-1B approvals in the USCIS data
     "sponsor_data_dir": "data/sponsors",
@@ -199,6 +200,10 @@ def screen(jobs: list[dict], cfg: dict, seen: set[str], now: datetime,
         if (country == "NL" and b["nl_require_sponsor"] and "NL" in (sponsors or {})
                 and not ev["on_register"]):
             rejected["NL: not an IND recognised sponsor"] += 1
+            continue
+        if (country == "US" and b["us_sponsors_only"] and "US" in (sponsors or {})
+                and not (ev["h1b"] > 0 or ev["cap_exempt"])):
+            rejected["US: no H-1B approvals and not cap-exempt"] += 1
             continue
         job.update(ev)
         job["company_size"] = size
