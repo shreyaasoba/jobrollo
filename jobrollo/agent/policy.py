@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from ..answers import resolve_answer_with_source
+from ..answers import CONSENT, resolve_answer_with_source
 from ..llm import ASK_HUMAN
 from .actions import Action
 from .perception import Field, Observation
@@ -61,14 +61,19 @@ class Policy:
             return Action(tool="flag_for_human", ref=fld.ref,
                           reason="Checkbox/consent — your decision")
 
+        if not fld.label.strip():
+            return Action(tool="flag_for_human", ref=fld.ref,
+                          reason="Field has no visible question — please check it")
+
         # A grounded value — remembered, else resolved (bank → profile → honest LLM).
         value, source = memory.recall(fld.label), "memory"
         if value is None:
             value, source = resolve_answer_with_source(fld.label, profile, answers, self.llm)
 
         if value == ASK_HUMAN or value == "":
-            return Action(tool="flag_for_human", ref=fld.ref,
-                          reason="Not answerable truthfully from profile")
+            reason = ("Consent question — your decision" if CONSENT.search(fld.label)
+                      else "Not answerable truthfully from profile")
+            return Action(tool="flag_for_human", ref=fld.ref, reason=reason)
 
         if source != "memory":
             memory.remember(fld.label, value, persist=source == "fact")

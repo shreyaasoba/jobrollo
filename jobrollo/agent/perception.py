@@ -102,12 +102,23 @@ def _extract_fields(page) -> list[Field]:
         groups: dict[str, list] = {}
         for el in page.query_selector_all(f"input[type={typ}]"):
             try:
-                key = el.get_attribute("name") or _own_label(el)
+                # Radios: group by `name`. Checkboxes: by question container first — Ashby names
+                # each checkbox after its option ("Denver"), but "In what cities…?" with one
+                # checkbox per city is ONE question.
+                if typ == "checkbox":
+                    key = _container_key(el) or el.get_attribute("name") or _own_label(el)
+                else:
+                    key = el.get_attribute("name") or _container_key(el) or _own_label(el)
                 groups.setdefault(key, []).append(el)
             except Exception:
                 continue
         for els in groups.values():
             first = els[0]
+            yesno = _yesno_buttons(first)
+            if yesno:   # Ashby Yes/No: a hidden checkbox driven by "Yes" / "No" buttons
+                question = _label_for(first) or _clean_label(_container_text(first), yesno)
+                add(first, "choice", question, yesno, "", _required(first))
+                continue
             opts = [o for o in (_own_label(e) for e in els) if o]
             question = _clean_label(_container_text(first), opts) or _label_for(first)
             required = any(_required(e) for e in els)
@@ -133,9 +144,50 @@ def _extract_fields(page) -> list[Field]:
     return fields
 
 
+PLACEHOLDER = re.compile(r"^(start typing|type here|type to search|search|select|choose)\b",
+                         re.IGNORECASE)
+
+
 def _noisy(label: str) -> bool:
-    """A label is 'noisy' when innerText scooped up the option list (common on native selects)."""
-    return len(label) > 80 or "select ..." in label.lower() or "select..." in label.lower()
+    """A label is 'noisy' when innerText scooped up the option list (common on native selects),
+    or when it is only placeholder text ("Start typing...")."""
+    return (len(label) > 80 or "select ..." in label.lower() or "select..." in label.lower()
+            or bool(PLACEHOLDER.match(label.strip())))
+
+
+_CONTAINER_SEL = ("li.application-question, .application-question, fieldset,"
+                  "[class*=QuestionEntry], [class*=FieldEntry], [class*=fieldEntry]")
+
+
+def _container_key(el) -> str:
+    """A stable id for the field's question container ('' if it has none)."""
+    js = """(e, sel) => {
+      const c = e.closest(sel);
+      if (!c) return '';
+      if (!c.dataset.laGroup) {
+        window.__laGroup = (window.__laGroup || 0) + 1;
+        c.dataset.laGroup = 'g' + window.__laGroup;
+      }
+      return c.dataset.laGroup;
+    }"""
+    try:
+        return el.evaluate(js, _CONTAINER_SEL) or ""
+    except Exception:
+        return ""
+
+
+def _yesno_buttons(el) -> list[str]:
+    """['Yes', 'No'] when this checkbox is an Ashby-style Yes/No toggle, else []."""
+    js = """e => {
+      const c = e.closest('[class*=yesno], [class*=YesNo]');
+      if (!c) return [];
+      return [...c.querySelectorAll('button')].map(b => b.innerText.trim()).filter(Boolean);
+    }"""
+    try:
+        opts = el.evaluate(js) or []
+    except Exception:
+        return []
+    return opts if {o.lower() for o in opts} >= {"yes", "no"} else []
 
 
 def _own_label(el) -> str:
@@ -159,7 +211,7 @@ def _container_text(el) -> str:
     """Full text of the field's QUESTION container (question + its options, to be stripped)."""
     js = """e => {
       const c = e.closest('li.application-question, .application-question, fieldset,'
-        + '[class*=QuestionEntry], [class*=FieldEntry]');
+        + '[class*=QuestionEntry], [class*=FieldEntry], [class*=fieldEntry]');
       return c ? c.innerText : '';
     }"""
     try:
@@ -256,6 +308,10 @@ def _label_for(el) -> str:
 def _required(el) -> bool:
     try:
         if el.get_attribute("required") is not None or el.get_attribute("aria-required") == "true":
+            return True
+        # Ashby marks required questions with a "_required_…" class on the question title.
+        if el.evaluate("e => { const c = e.closest('[class*=fieldEntry],[class*=FieldEntry]');"
+                       "return !!(c && c.querySelector('label[class*=required]')); }"):
             return True
         lab = _label_for(el)
         return "*" in (el.evaluate("e => (e.closest('[class*=field],fieldset)||{}).innerText || ''") or "")

@@ -29,8 +29,11 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict) -> None:
 
     b = cfg.get("browser", {})
     tracker = Tracker(cfg.get("tracker_path", "tracker.json"))
+    if any(j.get("apply_mode") != "manual" for j in jobs):
+        warm_up(llm)
     agent = Agent(llm, resume_path=profile.get("resume_path", ""),
-                  step_budget=cfg.get("runner", {}).get("step_budget", 60))
+                  step_budget=cfg.get("runner", {}).get("step_budget", 60),
+                  log=lambda m: console.print(m, highlight=False))
     upload_name = (cfg.get("batch") or {}).get("upload_filename")
     gh_slugs = _greenhouse_slugs(cfg)
 
@@ -74,8 +77,8 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict) -> None:
                     page.wait_for_timeout(800)
                 except Exception:
                     pass
-                console.print("[dim]Filling the form… typed answers are drafted by the local AI "
-                              "and can take a minute or two each on this laptop.[/]")
+                console.print("[dim]Filling the form (one line per field; answers the AI drafts "
+                              "take ~10-60s each)…[/]")
                 result = agent.run(page, job_profile, job_answers)
             except Exception as e:  # noqa: BLE001
                 if _looks_submitted(page):
@@ -118,6 +121,35 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict) -> None:
 
         browser.close()
     console.print(f"\n[green]Done. Tracker: {tracker.path}[/]")
+
+
+def available_gb() -> float | None:
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024 / 1024
+    except OSError:
+        pass
+    return None
+
+
+def warm_up(llm) -> None:
+    """Load the model BEFORE the browser opens, so the first form doesn't sit for minutes."""
+    if getattr(llm, "provider", "") != "ollama":
+        return
+    gb = available_gb()
+    if gb is not None and gb < 6.5:
+        console.print(f"[yellow]Only {gb:.1f} GB of memory free — {llm.model} needs about 5.5 GB. "
+                      "Close Chrome tabs/apps, or set llm.model: qwen2.5:3b in secret.yaml.[/]")
+    console.print(f"[dim]Loading the local AI model ({llm.model})…[/]")
+    t0 = time.monotonic()
+    try:
+        llm.generate("Reply with OK.", system="Reply with OK.")
+        console.print(f"[dim]Model ready in {time.monotonic() - t0:.0f}s.[/]")
+    except Exception as e:  # noqa: BLE001
+        console.print(f"[red]The local AI didn't answer ({type(e).__name__}). Typed answers will "
+                      "be left for you. Check `jobrollo check`.[/]")
 
 
 def form_url(job: dict, gh_slugs: dict[str, str] | None = None) -> str:

@@ -44,6 +44,7 @@ class LLMClient:
     api_key_env: str | None = None
     timeout: float = 300.0       # CPU-only laptops need minutes for long prompts
     num_ctx: int = 4096          # Ollama's default window can silently cut long prompts
+    keep_alive: str = "30m"      # keep the model loaded between fields and jobs
 
     def generate(self, prompt: str, system: str = HONESTY_SYSTEM_PROMPT) -> str:
         if self.provider == "ollama":
@@ -60,6 +61,7 @@ class LLMClient:
                     {"role": "user", "content": prompt},
                 ],
                 "stream": False,
+                "keep_alive": self.keep_alive,
                 "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
             },
             timeout=self.timeout,
@@ -101,4 +103,5 @@ def load_llm(cfg: dict) -> LLMClient:
         api_key_env=llm.get("api_key_env"),
         timeout=float(llm.get("timeout", 300)),
         num_ctx=int(llm.get("num_ctx", 4096)),
+        keep_alive=str(llm.get("keep_alive", "30m")),
     )

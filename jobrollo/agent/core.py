@@ -13,9 +13,9 @@ step.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import re
+import time
+from dataclasses import dataclass, field
 
 from .actions import Action, execute
 from .memory import Memory
@@ -51,10 +51,11 @@ class AgentResult:
 
 
 class Agent:
-    def __init__(self, llm, resume_path: str, step_budget: int = 60):
+    def __init__(self, llm, resume_path: str, step_budget: int = 60, log=None):
         self.policy = Policy(llm)
         self.resume_path = resume_path
         self.step_budget = step_budget
+        self.log = log or (lambda msg: None)   # one line per field, so progress is visible
 
     def run(self, page, profile: dict, answers: dict) -> AgentResult:
         mem = Memory(page.url, scope=profile.get("applying_to", {}).get("country", ""))
@@ -80,7 +81,9 @@ class Agent:
 
             fld = pending[0]
             obs = Observation(url=obs.url, fields=pending, at_submit_step=False)
+            t0 = time.monotonic()
             action = self.policy.decide(obs, profile, answers, mem)
+            took = time.monotonic() - t0
 
             if action.tool == "finish":
                 res.stopped_reason = "policy finished"
@@ -91,6 +94,7 @@ class Agent:
             handled.add(_fkey(fld))
             ok_before = len(res.filled)
             self._apply(action, page, obs, res, mem)
+            self._log_step(fld, action, len(res.filled) > ok_before, took)
 
             # Safety net: if several actions in a row neither fill nor flag, stop for the human.
             progressed = len(res.filled) > ok_before or action.tool == "flag_for_human"
@@ -103,6 +107,20 @@ class Agent:
         return res
 
     # ---- helpers -------------------------------------------------------------
+
+    def _log_step(self, fld, action: Action, filled: bool, took: float) -> None:
+        q = re.sub(r"\s+", " ", fld.label or fld.kind).strip()
+        q = q if len(q) <= 70 else q[:67] + "…"
+        ai = f" (AI, {took:.0f}s)" if took >= 3 else ""
+        if action.tool == "flag_for_human":
+            self.log(f"  ⚑ left for you: {q} — {action.reason}")
+        elif action.tool == "upload_resume":
+            self.log(f"  📎 résumé {'attached' if self.resume_path else 'missing'}")
+        elif filled:
+            v = (action.value or "").replace("\n", " ")
+            self.log(f"  ✓ {q} ← {v[:50] + ('…' if len(v) > 50 else '')}{ai}")
+        else:
+            self.log(f"  ✗ couldn't fill: {q}{ai}")
 
     def _apply(self, action: Action, page, obs: Observation, res: AgentResult, mem: Memory):
         if action.tool == "flag_for_human":

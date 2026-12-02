@@ -83,3 +83,68 @@ def test_saved_answers_are_kept_per_country():
     us.flush()
     uk = Memory("https://job-boards.greenhouse.io/b/2", store_path=path, scope="UK")
     assert uk.recall("Do you require sponsorship?") is None
+
+
+class CountingLLM:
+    def __init__(self):
+        self.calls = 0
+
+    def generate(self, prompt, system=None):
+        self.calls += 1
+        return "Yes"
+
+
+def test_consent_questions_are_left_for_the_candidate_without_asking_the_llm():
+    llm = CountingLLM()
+    for label in ("Interview Recording Consent", "Background Check Consent",
+                  "Do you agree to allow Legora to contact you for 2 years?"):
+        obs = Observation("u", [Field("f0", "choice", label, ["Yes", "No"], required=True)])
+        action = Policy(llm).decide(obs, PROFILE, {}, _mem())
+        assert action.tool == "flag_for_human" and "your decision" in action.reason, label
+    assert llm.calls == 0
+
+
+def test_consent_answer_she_typed_before_is_reused():
+    from jobrollo.learned import norm
+    obs = Observation("u", [Field("f0", "choice", "Background Check Consent", ["Yes", "No"])])
+    answers = {"_learned": {norm("Background Check Consent"): "Yes"}}
+    action = Policy(CountingLLM()).decide(obs, PROFILE, answers, _mem())
+    assert action.tool == "click_choice" and action.value == "Yes"
+
+
+def test_unlabelled_field_is_flagged_without_an_llm_call():
+    llm = CountingLLM()
+    obs = Observation("u", [Field("f0", "textarea", "")])
+    assert Policy(llm).decide(obs, PROFILE, {}, _mem()).tool == "flag_for_human"
+    assert llm.calls == 0
+
+
+def test_placeholder_text_is_not_taken_as_the_question():
+    from jobrollo.agent.perception import _noisy
+    assert _noisy("Start typing...") and _noisy("Select...")
+    assert not _noisy("Location")
+
+
+def test_agent_prints_one_line_per_field(monkeypatch):
+    from jobrollo.agent import core
+
+    fields = [Field("f0", "text", "Email"), Field("f1", "checkbox", "Data sharing consent", ["I agree"])]
+    state = {"filled": set()}
+
+    def fake_perceive(page):
+        return Observation("u", [Field(f.ref, f.kind, f.label, f.options,
+                                       "x" if f.ref in state["filled"] else "") for f in fields])
+
+    def fake_execute(action, page, resume):
+        state["filled"].add(action.ref)
+        from jobrollo.agent.actions import ActionResult
+        return ActionResult(ok=True)
+
+    monkeypatch.setattr(core, "perceive", fake_perceive)
+    monkeypatch.setattr(core, "execute", fake_execute)
+    lines = []
+    agent = core.Agent(FakeLLM(), resume_path="", log=lines.append)
+    page = type("P", (), {"url": "https://jobs.ashbyhq.com/acme/1"})()
+    res = agent.run(page, PROFILE, {})
+    assert res.filled == ["Email"]
+    assert lines[0].startswith("  ✓ Email ←") and lines[1].startswith("  ⚑ left for you: Data sharing")

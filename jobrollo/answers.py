@@ -43,6 +43,14 @@ BANK_PATTERNS: list[tuple[str, str]] = [
 ]
 
 
+# Consent / agreement questions (interview recording, background checks, data sharing,
+# marketing contact) are the candidate's decision: never answered by rule or by the LLM,
+# only from an answer she typed on an earlier form.
+CONSENT = re.compile(r"\bconsent|\bdo you agree|\bi agree\b|\bagree to\b|\brecord(ed|ing)\b|"
+                     r"background check|privacy (notice|policy)|data collection|terms and conditions",
+                     re.IGNORECASE)
+
+
 def load_json(path: str) -> dict:
     with open(path) as f:
         return json.load(f)
@@ -70,6 +78,9 @@ def _resolve_fact(label: str, profile: dict, answers: dict) -> str | None:
     learned = (answers.get("_learned") or {}).get(norm(label))
     if learned:
         return learned
+
+    if CONSENT.search(ll):
+        return ASK_HUMAN
 
     # 1. Answer bank by pattern.
     for pattern, key in BANK_PATTERNS:
