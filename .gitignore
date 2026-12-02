@@ -47,3 +47,6 @@ cap_exempt.yaml
 
 # Your answers file
 my_answers.yaml
+
+# Personal interview prep
+INTERVIEW_PREP.md
