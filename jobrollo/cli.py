@@ -3,37 +3,35 @@
     jobrollo check                      # verify Ollama + config
     jobrollo discover --keywords ...    # build queue.json from public ATS boards
     jobrollo apply --queue queue.json   # fill each job, stop at submit (human-gated)
+    jobrollo batch                      # discover → screen → score → the best 20, per résumé
+    jobrollo verify-companies           # check every companies.txt board answers
+    jobrollo sponsors status|refresh|import-us|check   # visa-sponsor registers (UK, NL, US)
 """
 from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from .answers import load_json
+from .batch import batch_settings, build_batch, next_batch_path, render_markdown
+from .batch.pipeline import enrich
+from .discovery.aggregators import search_all
+from .batch.scoring import read_resume_text
 from .config import load_config
-from .discovery import discover
+from .discovery import discover, load_companies
+from .discovery.ats_search import FETCHERS, LAST_ERROR, board_urls, learn_companies
 from .llm import load_llm
 from .runner import run
+from . import sponsors as sponsor_data
+from .tracker import Tracker
 
 app = typer.Typer(add_completion=False, help="The honest, local-first job-application copilot.")
 console = Console()
-
-
-def _load_companies(path: str) -> list[tuple[str, str]]:
-    """companies.txt: one 'ats slug' per line, e.g. 'greenhouse acme-corp'."""
-    out = []
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            ats, slug = line.split()
-            out.append((ats, slug))
-    return out
 
 
 @app.command()
@@ -82,7 +80,7 @@ def discover_jobs(
     if not titles:
         console.print("[red]No search titles found. Set search.titles in secret.yaml.")
         raise typer.Exit(1)
-    comps = _load_companies(companies)
+    comps = load_companies(companies)
     jobs = discover(comps, titles, locations=locations, remote_ok=remote_ok,
                     max_per_source=cfg.get("discovery", {}).get("max_per_source", 50))
     json.dump([j.as_dict() for j in jobs], open(out, "w"), indent=2)
@@ -110,14 +108,14 @@ def apply(
     profile = cfg.get("profile", {})
     answers = cfg.get("answers", {})
 
-    resume = profile.get("resume_path", "")
-    if not resume or not os.path.exists(resume):
-        console.print(f"[red]Résumé not found at '{resume}'.[/] "
-                      "Set profile.resume_path in secret.yaml to your résumé's location on disk.")
-        raise typer.Exit(1)
-
     llm = load_llm(cfg)
     jobs = load_json(queue)
+    missing = {j.get("resume_path") or profile.get("resume_path", "") for j in jobs}
+    missing = {r for r in missing if not r or not os.path.exists(r)}
+    if missing:
+        console.print(f"[red]Résumé not found: {', '.join(sorted(missing)) or '(none set)'}[/]\n"
+                      "Set profile.resume_path (or each track's `resume`) in secret.yaml.")
+        raise typer.Exit(1)
     console.print(
         "[bold]JobRollo is human-gated.[/] It will fill each form and stop at submit.\n"
         "You review and submit every application yourself.\n"
@@ -125,5 +123,228 @@ def apply(
     run(jobs, profile, answers, llm, cfg)
 
 
+def apply_preset(cfg: dict, p: dict) -> None:
+    """Merge a preset: `batch` overrides batch settings; `jsearch_queries` / `adzuna_queries`
+    replace those services' queries (an empty mapping turns the service off for the run)."""
+    cfg.setdefault("batch", {}).update(p.get("batch") or {})
+    agg = cfg.setdefault("aggregators", {})
+    for svc in ("jsearch", "adzuna"):
+        if f"{svc}_queries" in p and svc in agg:
+            agg[svc] = {**agg[svc], "queries": p[f"{svc}_queries"] or {}}
+
+
+def _score_progress(i: int, n: int) -> None:
+    if i < 0:
+        console.print("[bold red]AI fit scoring failed for the first 3 roles — using keyword scores "
+                      "only.[/] Is Ollama running? Check with `jobrollo check`.")
+    elif i % 5 == 0 or i == n:
+        console.print(f"  [dim]AI-scored {i}/{n} roles[/]")
+
+
+@app.command()
+def batch(
+    size: int = typer.Option(None, help="Roles per batch (default: batch.size, 20)"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Keyword scoring only (fast)"),
+    no_market: bool = typer.Option(False, "--no-market",
+                                   help="Skip JSearch/Adzuna; only companies.txt boards"),
+    companies: str = typer.Option(None, help="File of companies. Omit to use config."),
+    preset: str = typer.Option(None, "--preset",
+                               help="A batch_presets entry in secret.yaml, e.g. us, intl, nonprofit"),
+    config: str = "secret.yaml",
+):
+    """Find roles for every résumé track, screen them, score fit, and write the best N.
+
+    Writes batches/batch_NNN.json (feed it to `jobrollo apply --queue`) and a readable
+    batch_NNN.md. Roles in a batch are marked in tracker.json so later batches skip them.
+    """
+    cfg = load_config(config)
+    if preset:
+        presets = cfg.get("batch_presets") or {}
+        if preset not in presets:
+            console.print(f"[red]No preset '{preset}'. Available: {', '.join(presets) or 'none'}")
+            raise typer.Exit(1)
+        apply_preset(cfg, presets[preset])
+        console.print(f"Preset [bold]{preset}[/]: countries {cfg['batch'].get('countries')}"
+                      + (", nonprofits only" if cfg["batch"].get("nonprofit_only") else ""))
+    if size:
+        cfg.setdefault("batch", {})["size"] = size
+    b = batch_settings(cfg)
+    tracks = cfg.get("tracks") or []
+    if not tracks:
+        console.print("[red]No `tracks:` in secret.yaml — see secret.example.yaml.")
+        raise typer.Exit(1)
+    titles = [t for tr in tracks for key in ("titles", "titles_if_health", "conditional_titles")
+              for t in tr.get(key, [])]
+    comp_path = companies or cfg.get("search", {}).get("companies", "companies.txt")
+    comps = load_companies(comp_path)
+
+    console.print(f"Searching {len(comps)} boards for {len(titles)} title terms…")
+    found = discover(comps, titles, max_per_source=cfg.get("discovery", {})
+                     .get("max_per_source", 200),
+                     on_company=lambda c, n: console.print(f"  [dim]{c.ats:10} {c.display}: {n}[/]"))
+    jobs = [j.as_dict() for j in found]
+    agg = cfg.get("aggregators") or {}
+    if not no_market and agg:
+        console.print("Searching the whole market (JSearch / Adzuna)…")
+        market = search_all(agg, b["countries"], log=lambda m: console.print(f"[dim]{m}[/]"))
+        market_jobs = enrich([j.as_dict() for j in market], comps, cfg)
+        jobs += market_jobs
+        console.print(f"  {len(market)} roles from job-search services")
+        if agg.get("learn_companies", True):
+            learned = learn_companies(comp_path, market_jobs, comps)
+            if learned:
+                console.print(f"  Added {len(learned)} new company boards to {comp_path} "
+                              "(searched directly from the next batch)")
+    tracker = Tracker(cfg.get("tracker_path", "tracker.json"))
+    regs = sponsor_data.ensure_fresh(b["countries"], b["sponsor_data_dir"],
+                                     b["sponsor_max_age_days"],
+                                     log=lambda m: console.print(f"[dim]{m}[/]"))
+    if "NL" in b["countries"] and "NL" not in regs and b["nl_require_sponsor"]:
+        console.print("[yellow]No IND sponsor register: NL roles are NOT filtered by sponsor "
+                      "this run. Try `jobrollo sponsors refresh`.[/]")
+
+    llm, texts = None, {}
+    if not no_llm and b["llm_scoring"]:
+        llm = load_llm(cfg)
+        console.print(f"AI fit scoring with {llm.model} (up to {b['llm_candidates']} roles, "
+                      "~30-60s each on a laptop CPU)…")
+        texts = {t["name"]: read_resume_text(t.get("resume", "")) for t in tracks}
+    picked, cands, rejected = build_batch(
+        jobs, cfg, tracker.seen(), llm, texts,
+        on_progress=_score_progress, sponsors=regs)
+
+    path = next_batch_path(b.get("out_dir", "batches"), preset or "")
+    name = os.path.splitext(os.path.basename(path))[0]
+    json.dump(picked, open(path, "w"), indent=2)
+    md = path[:-5] + ".md"
+    open(md, "w").write(render_markdown(picked, name, rejected, len(jobs), len(cands)))
+    for j in picked:
+        tracker.record(j, status="batched", batch=name, fit=j["fit"], track=j["track"],
+                       at=datetime.now(timezone.utc).isoformat())
+
+    table = Table(title=f"{name}: {len(picked)} of {len(cands)} screened roles ({len(jobs)} found)")
+    for col in ("Fit", "Company", "Title", "Where", "Age", "Résumé", "Apply", "Sponsor"):
+        table.add_column(col)
+    for j in picked:
+        table.add_row(str(j["fit"]), j["company"] + (" ♥" if j["nonprofit"] else "")
+                      + (" 🚀" if j.get("company_size") == "startup" else "")
+                      + (f" [contract: {j['contract']}]" if j.get("contract") else ""), j["title"],
+                      j["country"], f"{j['age_hours']:.0f}h", j["track"], j["apply_mode"],
+                      j.get("sponsor") or "")
+    console.print(table)
+    if rejected:
+        console.print("[dim]Screened out: " + "; ".join(f"{n} {r}" for r, n in
+                                                        rejected.most_common()) + "[/]")
+    console.print(f"Review [bold]{md}[/] (delete rows from {path} you don't want), then:\n"
+                  f"  jobrollo apply --queue {path}")
+
+
+@app.command(name="verify-companies")
+def verify_companies(
+    companies: str = typer.Option(None),
+    prune: bool = typer.Option(False, "--prune",
+                               help="Comment out boards that don't exist (HTTP 404)"),
+    config: str = "secret.yaml",
+):
+    """Check that every board in companies.txt answers, and how many roles it lists."""
+    cfg = load_config(config)
+    path = companies or cfg.get("search", {}).get("companies", "companies.txt")
+    comps = load_companies(path)
+    bad, dead = 0, set()
+    for c in comps:
+        fetch = FETCHERS.get(c.ats)
+        # An empty-string term matches every title, so this counts all open roles.
+        n = len(fetch(c, [""])) if fetch else -1
+        if n <= 0:
+            bad += 1
+        errors = [LAST_ERROR[u] for u in board_urls(c) if u in LAST_ERROR]
+        if n < 0:
+            status = "[red]unknown ATS"
+        elif n > 0:
+            status = f"[green]{n} roles"
+        elif errors:
+            status = f"[red]{errors[-1]}"
+            if all("404" in e for e in errors):
+                dead.add((c.ats, c.slug))
+        else:
+            status = "[yellow]board exists, 0 open roles"
+        console.print(f"{c.ats:10} {c.slug:45} {status}[/]")
+    console.print(f"\n{len(comps) - bad}/{len(comps)} boards OK.")
+    if prune and dead:
+        lines = open(path).read().splitlines()
+        out = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 2 and (parts[0].lower(), parts[1]) in dead:
+                line = f"# [not found] {line}"
+            out.append(line)
+        open(path, "w").write("\n".join(out) + "\n")
+        console.print(f"Commented out {len(dead)} boards that don't exist.")
+    elif dead:
+        console.print(f"{len(dead)} boards don't exist (404). Run with --prune to comment them out.")
+
+
 if __name__ == "__main__":
     app()
+
+
+sponsors_app = typer.Typer(help="Visa-sponsor registers: UK and NL download, US H-1B import.")
+app.add_typer(sponsors_app, name="sponsors")
+
+
+def _sponsor_dir(config: str) -> str:
+    try:
+        return batch_settings(load_config(config))["sponsor_data_dir"]
+    except FileNotFoundError:
+        return sponsor_data.DATA_DIR
+
+
+@sponsors_app.command("status")
+def sponsors_status(config: str = "secret.yaml"):
+    """How many employers each register holds and how old it is."""
+    regs = sponsor_data.load_registers(_sponsor_dir(config))
+    for cc in ("US", "UK", "NL"):
+        r = regs.get(cc)
+        if not r:
+            console.print(f"{cc}: [yellow]not loaded[/]")
+            continue
+        age = r.age_days()
+        console.print(f"{cc}: {len(r):,} employers · {age:.0f} days old · {r.source}")
+    if "US" not in regs:
+        console.print(f"US data: export from {sponsor_data.US_HUB}, then "
+                      "`jobrollo sponsors import-us FILE`")
+
+
+@sponsors_app.command("refresh")
+def sponsors_refresh(config: str = "secret.yaml"):
+    """Download the UK and NL registers now."""
+    got = sponsor_data.refresh(["UK", "NL"], _sponsor_dir(config), log=console.print)
+    if len(got) < 2:
+        raise typer.Exit(1)
+
+
+@sponsors_app.command("import-us")
+def sponsors_import_us(files: list[str] = typer.Argument(..., help="H-1B Employer Data Hub export(s)"),
+                       config: str = "secret.yaml"):
+    """Import USCIS H-1B Employer Data Hub exports (one or more fiscal years)."""
+    reg = sponsor_data.import_us(files, _sponsor_dir(config))
+    years = sorted({y for e in reg.employers.values() for y in e["years"]})
+    console.print(f"US H-1B register: {len(reg):,} employers, fiscal years {', '.join(years)}")
+
+
+@sponsors_app.command("check")
+def sponsors_check(company: str, config: str = "secret.yaml"):
+    """Look one employer up in every register, e.g. `jobrollo sponsors check "Hippocratic AI"`."""
+    regs = sponsor_data.load_registers(_sponsor_dir(config))
+    for cc in ("US", "UK", "NL"):
+        r = regs.get(cc)
+        hit = r.lookup(company) if r else None
+        if not r:
+            console.print(f"{cc}: register not loaded")
+        elif not hit:
+            console.print(f"{cc}: not found")
+        else:
+            info, exact = hit
+            extra = (f", {info.get('approvals', 0)} new + transfer H-1B approvals in FY{info.get('latest_year')}"
+                     if cc == "US" else "")
+            console.print(f"{cc}: {info['name']}{extra}" + ("" if exact else " (approximate match)"))

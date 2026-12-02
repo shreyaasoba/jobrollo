@@ -59,3 +59,27 @@ def test_memory_makes_repeat_fields_consistent():
     a1 = Policy(FakeLLM()).decide(obs, PROFILE, answers, mem)
     assert mem.recall("Require visa sponsorship?") == "Yes"
     assert a1.value == "Yes"
+
+
+def test_drafted_free_text_is_not_reused_across_applications():
+    class DraftLLM:
+        def generate(self, prompt, system=None):
+            return "Because of the mission."
+    path = tempfile.mktemp(suffix=".json")
+    mem = Memory("https://job-boards.greenhouse.io/a/1", store_path=path, scope="US")
+    obs = Observation("u", [Field("f0", "textarea", "Why do you want to work here?",
+                                  required=True)])
+    act = Policy(DraftLLM()).decide(obs, PROFILE, {}, mem)
+    assert act.value == "Because of the mission."
+    mem.flush()
+    other = Memory("https://job-boards.greenhouse.io/b/2", store_path=path, scope="US")
+    assert other.recall("Why do you want to work here?") is None
+
+
+def test_saved_answers_are_kept_per_country():
+    path = tempfile.mktemp(suffix=".json")
+    us = Memory("https://job-boards.greenhouse.io/a/1", store_path=path, scope="US")
+    us.remember("Do you require sponsorship?", "Yes")
+    us.flush()
+    uk = Memory("https://job-boards.greenhouse.io/b/2", store_path=path, scope="UK")
+    assert uk.recall("Do you require sponsorship?") is None

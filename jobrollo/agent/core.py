@@ -57,7 +57,7 @@ class Agent:
         self.step_budget = step_budget
 
     def run(self, page, profile: dict, answers: dict) -> AgentResult:
-        mem = Memory(page.url)
+        mem = Memory(page.url, scope=profile.get("applying_to", {}).get("country", ""))
         res = AgentResult(url=page.url)
         # Loop-avoidance keys on the field LABEL, not the positional ref: perception
         # reassigns f0..fN every cycle, and choice/select fields don't report a value back,

@@ -25,8 +25,13 @@ their verified profile and a form question. Rules you must never break:
 2. If the question asks about something the profile does not clearly support — a skill they
    may not have, a legal/eligibility fact, a personal preference, anything requiring their
    judgment — respond with exactly this token and nothing else: {ASK_HUMAN}
-3. Prefer concise, specific, professional answers. Match the requested length.
-4. Never exaggerate. A modest true answer beats an impressive false one.
+3. Questions about skills, tools, technologies, or experience ARE answerable when the profile
+   names them: answer from the tools and work it describes (e.g. which AI models, frameworks
+   and services the candidate uses at their current job, and for what). Questions about
+   location, time zone or region ARE answerable from the profile's city/state (e.g. Portland,
+   Oregon is on the US West Coast, not the East Coast).
+4. Prefer concise, specific, professional answers. Match the requested length.
+5. Never exaggerate. A modest true answer beats an impressive false one.
 Return only the answer text (or {ASK_HUMAN}). No preamble, no quotes."""
 
 
@@ -37,7 +42,8 @@ class LLMClient:
     provider: str = "ollama"
     temperature: float = 0.2
     api_key_env: str | None = None
-    timeout: float = 120.0
+    timeout: float = 300.0       # CPU-only laptops need minutes for long prompts
+    num_ctx: int = 4096          # Ollama's default window can silently cut long prompts
 
     def generate(self, prompt: str, system: str = HONESTY_SYSTEM_PROMPT) -> str:
         if self.provider == "ollama":
@@ -54,7 +60,7 @@ class LLMClient:
                     {"role": "user", "content": prompt},
                 ],
                 "stream": False,
-                "options": {"temperature": self.temperature},
+                "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
             },
             timeout=self.timeout,
         )
@@ -93,4 +99,6 @@ def load_llm(cfg: dict) -> LLMClient:
         provider=llm.get("provider", "ollama"),
         temperature=float(llm.get("temperature", 0.2)),
         api_key_env=llm.get("api_key_env"),
+        timeout=float(llm.get("timeout", 300)),
+        num_ctx=int(llm.get("num_ctx", 4096)),
     )

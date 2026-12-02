@@ -355,6 +355,32 @@ Press Enter when done (or 's' to skip)…
 You review the filled form in the browser, handle any flagged fields, click **Submit** yourself,
 then press Enter to move to the next role. Every application is logged to `tracker.json`.
 
+### Batches: several résumés, freshest roles, best fit first
+
+`jobrollo batch` runs the whole selection in one step, driven by the `tracks:` and `batch:`
+sections of `secret.yaml`:
+
+1. Searches every board in `companies.txt` for all titles of all tracks.
+2. Screens each posting: posted within the last `windows_hours` (24h, then 48h), in one of
+   `batch.countries`, title level right for the company's `size=` tag (senior titles at
+   startups and mid-size companies, mid-level at large ones), and no "can't sponsor",
+   citizenship or clearance language for US roles.
+3. Picks the résumé track (`titles`, `titles_if_health`, `conditional_titles`).
+4. Scores fit: a keyword score for every role, then an LLM score against that track's
+   résumé for the best `llm_candidates`. US roles at companies tagged `nonprofit` get a boost.
+5. Takes the best `size` roles: 24h roles above `min_fit`, then 48h roles, then (with
+   `fill_to_size`) the best of the rest. At most `max_per_company` per company.
+
+It writes `batches/batch_NNN.json` and a readable `batch_NNN.md`, and marks those roles in
+`tracker.json` so the next batch never repeats them. Then:
+
+```bash
+jobrollo apply --queue batches/batch_001.json
+```
+
+Each role gets its track's résumé, uploaded as `batch.upload_filename`, and the answers for
+its country from `answers_by_country`. Workday roles open in the browser for you to fill in.
+
 ---
 
 ## CLI reference
@@ -364,6 +390,8 @@ then press Enter to move to the next role. Every application is logged to `track
 | `jobrollo check` | Verify the local model is reachable and config loads. |
 | `jobrollo discover` | Search public ATS boards → write `queue.json`. |
 | `jobrollo apply` | Fill each job to the submit page and stop for review. |
+| `jobrollo batch` | Discover for every résumé track, screen, score fit, write the best N to `batches/`. |
+| `jobrollo verify-companies` | Check every board in `companies.txt` answers (catches wrong slugs). |
 
 **Common flags**
 

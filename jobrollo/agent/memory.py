@@ -22,8 +22,9 @@ def _norm(label: str) -> str:
 
 
 class Memory:
-    def __init__(self, url: str, store_path: str = ".jobrollo_memory.json"):
-        self.site = urlparse(url).netloc
+    def __init__(self, url: str, store_path: str = ".jobrollo_memory.json", scope: str = ""):
+        # `scope` (e.g. the job's country) keeps answers that differ by country apart.
+        self.site = urlparse(url).netloc + (f"|{scope}" if scope else "")
         self.store_path = store_path
         self._run: dict[str, str] = {}
         self._site: dict[str, dict[str, str]] = {}
@@ -37,10 +38,13 @@ class Memory:
     def recall(self, label: str) -> str | None:
         return self._run.get(_norm(label))
 
-    def remember(self, label: str, value: str) -> None:
+    def remember(self, label: str, value: str, persist: bool = True) -> None:
+        """`persist=False` keeps an answer for this application only — used for drafted
+        free text, which is specific to one company and must not be reused elsewhere."""
         key = _norm(label)
         self._run[key] = value
-        self._site.setdefault(self.site, {})[key] = value
+        if persist:
+            self._site.setdefault(self.site, {})[key] = value
 
     def acted_refs(self) -> set[str]:
         return getattr(self, "_acted", set())

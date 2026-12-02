@@ -39,6 +39,7 @@ BANK_PATTERNS: list[tuple[str, str]] = [
     (r"currently reside|do you reside|reside in the (us|united states)", "currently_reside_us"),
     (r"start date|when can you start|available to start|earliest", "earliest_start"),
     (r"notice period", "notice_period"),
+    (r"\btravel", "travel_percent"),
 ]
 
 
@@ -49,7 +50,26 @@ def load_json(path: str) -> dict:
 
 def resolve_answer(label: str, profile: dict, answers: dict, llm) -> str:
     """Return an answer string, or the ASK_HUMAN sentinel."""
+    return resolve_answer_with_source(label, profile, answers, llm)[0]
+
+
+def resolve_answer_with_source(label: str, profile: dict, answers: dict, llm) -> tuple[str, str]:
+    """Like `resolve_answer`, plus where the answer came from: 'fact' (answer bank or
+    profile) or 'llm'. Only facts are safe to remember across applications."""
+    out = _resolve_fact(label, profile, answers)
+    if out is not None:
+        return out, "fact"
+    return _resolve_llm(label, profile, llm), "llm"
+
+
+def _resolve_fact(label: str, profile: dict, answers: dict) -> str | None:
     ll = label.lower()
+
+    # 0. An answer the person typed for this exact question on an earlier form.
+    from .learned import norm
+    learned = (answers.get("_learned") or {}).get(norm(label))
+    if learned:
+        return learned
 
     # 1. Answer bank by pattern.
     for pattern, key in BANK_PATTERNS:
@@ -61,6 +81,22 @@ def resolve_answer(label: str, profile: dict, answers: dict, llm) -> str:
                 return str(val)
 
     # 2. Direct profile facts for a few obvious ones.
+    ident = profile.get("identity", {})
+    first, last = ident.get("legal_first_name", ""), ident.get("legal_last_name", "")
+    if re.search(r"\bfirst name\b|given name", ll):
+        return first or ASK_HUMAN
+    if re.search(r"\blast name\b|surname|family name", ll):
+        return last or ASK_HUMAN
+    if re.search(r"preferred (first )?name", ll):
+        return ident.get("preferred_name") or first or ASK_HUMAN
+    if re.fullmatch(r"\s*(full |legal )?name\s*\*?\s*", ll):
+        return f"{first} {last}".strip() or ASK_HUMAN
+    if re.fullmatch(r"\s*e-?mail( address)?\s*\*?\s*", ll):
+        return ident.get("email") or ASK_HUMAN
+    if re.fullmatch(r"\s*(phone|mobile|phone number|mobile number|cell)\s*\*?\s*", ll):
+        return ident.get("phone") or ASK_HUMAN
+    if re.search(r"portfolio|personal website|\bwebsite\b", ll):
+        return profile.get("links", {}).get("portfolio", "") or ASK_HUMAN
     if "linkedin" in ll:
         return profile.get("links", {}).get("linkedin", "") or ASK_HUMAN
     if "github" in ll:
@@ -77,11 +113,16 @@ def resolve_answer(label: str, profile: dict, answers: dict, llm) -> str:
     if "zip" in ll or "postal" in ll:
         return loc.get("zip", "") or ASK_HUMAN
 
+    return None
+
+
+def _resolve_llm(label: str, profile: dict, llm) -> str:
     # 3. Free-text → local LLM, grounded in the profile (may itself return ASK_HUMAN).
     prompt = (
         f"Candidate profile (JSON):\n{json.dumps(profile)}\n\n"
         f"Form question:\n{label}\n\n"
-        "Write a truthful answer grounded only in the profile, or ASK_HUMAN if you cannot."
+        "Write a truthful answer grounded only in the profile, or ASK_HUMAN if you cannot. "
+        "If the profile has `applying_to`, tailor the answer to that company and role."
     )
     out = llm.generate(prompt).strip()
     # Guard: if the model wandered off, treat suspiciously-empty answers as a flag.

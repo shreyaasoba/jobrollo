@@ -6,6 +6,11 @@
 #   jobs.lever.co/<slug>              ->  lever <slug>
 #   jobs.ashbyhq.com/<slug>           ->  ashby <slug>
 #
+# Optional tags after the slug, used by `jobrollo batch`:
+#   size=startup|mid|large   health   nonprofit        and a display name after "|":
+#   greenhouse acme-corp size=large health | Acme Corp
+# Workday boards are searched (not filled):  workday <tenant>.wd5.myworkdayjobs.com/<Site>
+#
 # The three lines below are PLACEHOLDERS to show the format — replace them with
 # the real slugs of companies you actually want to apply to.
 greenhouse acme-corp

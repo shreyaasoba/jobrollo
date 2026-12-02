@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from ..answers import resolve_answer
+from ..answers import resolve_answer_with_source
 from ..llm import ASK_HUMAN
 from .actions import Action
 from .perception import Field, Observation
@@ -62,15 +62,16 @@ class Policy:
                           reason="Checkbox/consent — your decision")
 
         # A grounded value — remembered, else resolved (bank → profile → honest LLM).
-        value = memory.recall(fld.label)
+        value, source = memory.recall(fld.label), "memory"
         if value is None:
-            value = resolve_answer(fld.label, profile, answers, self.llm)
+            value, source = resolve_answer_with_source(fld.label, profile, answers, self.llm)
 
         if value == ASK_HUMAN or value == "":
             return Action(tool="flag_for_human", ref=fld.ref,
                           reason="Not answerable truthfully from profile")
 
-        memory.remember(fld.label, value)
+        if source != "memory":
+            memory.remember(fld.label, value, persist=source == "fact")
         tool = TOOL_FOR_KIND.get(fld.kind, "flag_for_human")
         if tool == "flag_for_human":
             return Action(tool="flag_for_human", ref=fld.ref,

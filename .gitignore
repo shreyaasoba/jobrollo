@@ -32,3 +32,12 @@ test-results/
 .vscode/
 companies.txt
 .localapply_memory.json
+.jobrollo_upload/
+batches/
+.env
+learned_answers.yaml
+data/
+# Personal notes and plans: kept on this laptop only (the repo is public)
+CLAUDE.md
+PLAN.md
+START_HERE.md
