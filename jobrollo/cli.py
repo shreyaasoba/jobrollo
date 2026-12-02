@@ -411,7 +411,8 @@ def find_boards_cmd(
 F500_ADZUNA = ["AI Engineer", "Applied AI", "LLM", "GenAI", "Generative AI",
                "Machine Learning Engineer", "ML Engineer", "NLP Engineer", "Forward Deployed",
                "AI Solutions", "AI Architect", "AI Consultant", "Clinical AI", "Healthcare AI",
-               "AI Agent"]
+               "AI Agent", "Evals", "Evaluation Engineer", "Information Extraction",
+               "Document AI"]
 
 
 @app.command(name="f500")
@@ -448,7 +449,7 @@ def f500_cmd(
     agg = dict(cfg.get("aggregators") or {})
     fcfg = cfg.get("f500") or {}
     adz = {**(agg.get("adzuna") or {}), "enabled": True, "pages": pages, "max_days_old": days,
-           "max_requests_per_batch": fcfg.get("max_adzuna_requests", 80),
+           "max_requests_per_batch": fcfg.get("max_adzuna_requests", 100),
            "queries": {"US": fcfg.get("adzuna_queries", F500_ADZUNA)}}
     js = {**(agg.get("jsearch") or {}), "enabled": jsearch and bool(agg.get("jsearch")),
           "date_posted": "week" if days <= 7 else "month",
