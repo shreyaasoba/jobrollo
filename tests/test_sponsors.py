@@ -226,7 +226,14 @@ def test_us_sponsors_only_keeps_h1b_sponsors_and_cap_exempt():
     cfg = {**CFG, "batch": {**CFG["batch"], "us_sponsors_only": True}}
     picked, _, rejected = build_batch(jobs, cfg, set(), now=NOW, sponsors=regs)
     assert sorted(j["company"] for j in picked) == ["H1B Co", "UK Firm", "University of Somewhere"]
-    assert rejected["US: no H-1B approvals and not cap-exempt"] == 2
+    assert rejected["US: no H-1B approvals, not cap-exempt, not a startup"] == 2
+    # Startups pass too (unless us_allow_startups is off).
+    jobs2 = jobs + [_job("Seed Co", desc=LLM_JD + " Seed-stage startup.")]
+    picked, _, _ = build_batch(jobs2, cfg, set(), now=NOW, sponsors=regs)
+    assert "Seed Co" in {j["company"] for j in picked}
+    cfg_off = {**cfg, "batch": {**cfg["batch"], "us_allow_startups": False}}
+    picked, _, _ = build_batch(jobs2, cfg_off, set(), now=NOW, sponsors=regs)
+    assert "Seed Co" not in {j["company"] for j in picked}
     # Without the H-1B data loaded, nothing is dropped.
     picked, _, _ = build_batch(jobs, cfg, set(), now=NOW, sponsors={})
     assert len(picked) == 5

@@ -25,6 +25,9 @@ from .scoring import keyword_score, llm_score
 DEFAULTS = {
     "size": 20,
     "windows_hours": [24, 48],
+    # Roles listed on a company's own board are live, so they may be older than market
+    # (JSearch/Adzuna) roles, which go stale; fresher roles are still picked first.
+    "board_max_age_days": 30,
     "min_fit": 60,
     "fill_to_size": True,
     "max_per_company": 3,
@@ -41,6 +44,7 @@ DEFAULTS = {
     "startups_only": False,  # keep only size=startup companies (tag or posting evidence)
     "nl_require_sponsor": True,   # NL: only IND recognised sponsors (when the register is loaded)
     "us_sponsors_only": False,    # US: only employers with H-1B approvals or cap-exempt ones
+    "us_allow_startups": True,    # ...plus startups (tag or funding/YC evidence), when on
     "uk_sponsor_boost": 10,  # UK: on the Home Office licensed-sponsor register
     "h1b_boost": 10,         # US: H-1B approvals in the USCIS data
     "sponsor_data_dir": "data/sponsors",
@@ -159,8 +163,11 @@ def screen(jobs: list[dict], cfg: dict, seen: set[str], now: datetime,
         if age is None:
             rejected["no posting date"] += 1
             continue
-        if age > max_age:
-            rejected[f"posted more than {max_age}h ago"] += 1
+        from_board = not any(t.startswith("via=") for t in job.get("tags", []))
+        limit = max(max_age, 24 * b["board_max_age_days"]) if from_board else max_age
+        if age > limit:
+            rejected[f"posted more than {limit // 24}d ago" if limit > 72
+                     else f"posted more than {limit}h ago"] += 1
             continue
         country = resolve_country(job.get("location", ""), job.get("country_hint", ""),
                                   b["countries"])
@@ -202,8 +209,9 @@ def screen(jobs: list[dict], cfg: dict, seen: set[str], now: datetime,
             rejected["NL: not an IND recognised sponsor"] += 1
             continue
         if (country == "US" and b["us_sponsors_only"] and "US" in (sponsors or {})
-                and not (ev["h1b"] > 0 or ev["cap_exempt"])):
-            rejected["US: no H-1B approvals and not cap-exempt"] += 1
+                and not (ev["h1b"] > 0 or ev["cap_exempt"]
+                         or (b["us_allow_startups"] and size == "startup"))):
+            rejected["US: no H-1B approvals, not cap-exempt, not a startup"] += 1
             continue
         job.update(ev)
         job["company_size"] = size

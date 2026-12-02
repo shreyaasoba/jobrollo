@@ -129,12 +129,22 @@ class FakeLLM:
         return '{"score": 50, "reason": "default"}'
 
 
+def test_board_roles_may_be_older_than_market_roles():
+    board = _job("AI Engineer", "Board Co", hours=24 * 20)
+    market = _job("AI Engineer", "Market Co", hours=24 * 20, tags=["via=jsearch"])
+    stale = _job("AI Engineer", "Stale Co", hours=24 * 40)
+    picked, _, rejected = build_batch([board, market, stale], CFG, set(), None, {}, now=NOW)
+    assert [j["company"] for j in picked] == ["Board Co"]
+    assert rejected["posted more than 30d ago"] == 1 and rejected["posted more than 48h ago"] == 1
+
+
 def test_batch_prefers_24h_then_48h_then_fills():
     jobs = [
         _job("Senior AI Engineer", "A", hours=30),          # 48h window, strong
         _job("LLM Engineer", "B", hours=5),                  # 24h window, strong
         _job("AI Engineer", "C", hours=10),                  # 24h window, weak
-        _job("Forward Deployed Engineer", "D", hours=70),    # too old
+        _job("Forward Deployed Engineer", "D", hours=70,     # too old (market role)
+             tags=["via=jsearch"]),
     ]
     llm = FakeLLM({"Senior AI Engineer": 95, "LLM Engineer": 80, "AI Engineer": 30})
     picked, _, rejected = build_batch(jobs, CFG, set(), llm, {}, now=NOW)

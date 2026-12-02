@@ -206,6 +206,7 @@ def parse_us(raw: bytes) -> dict[str, dict]:
 
     i_name = col("employer")
     i_year = col("fiscal year")
+    i_sector = col("naics")
     new_cols = [i for i, h in enumerate(header) if "approval" in h
                 and ("initial" in h or "new employment" in h or "change of employer" in h)]
     if i_name is None or i_year is None or not new_cols:
@@ -220,18 +221,24 @@ def parse_us(raw: bytes) -> dict[str, dict]:
             continue
         e = out.setdefault(n, {"name": name, "years": {}})
         e["years"][year] = e["years"].get(year, 0) + sum(_num(row[i]) for i in new_cols)
+        if i_sector is not None and len(row) > i_sector and row[i_sector].strip():
+            e.setdefault("sector", row[i_sector].split(" ", 1)[0].strip())
     return out
 
 
 def merge_us(old: dict[str, dict], new: dict[str, dict]) -> dict[str, dict]:
     """Add imported fiscal years to the stored register (a re-imported year replaces itself)."""
-    out = {k: {"name": v["name"], "years": dict(v.get("years", {}))} for k, v in old.items()}
+    out = {k: {"name": v["name"], "years": dict(v.get("years", {})),
+               **({"sector": v["sector"]} if v.get("sector") else {})} for k, v in old.items()}
     new_years = {y for v in new.values() for y in v["years"]}
     for e in out.values():
         for y in new_years:
             e["years"].pop(y, None)
     for k, v in new.items():
-        out.setdefault(k, {"name": v["name"], "years": {}})["years"].update(v["years"])
+        e = out.setdefault(k, {"name": v["name"], "years": {}})
+        e["years"].update(v["years"])
+        if v.get("sector"):
+            e["sector"] = v["sector"]
     for e in out.values():
         if e["years"]:   # latest year with approvals (or the latest year, if none had any)
             y = max((y for y, n in e["years"].items() if n > 0), default=max(e["years"]))

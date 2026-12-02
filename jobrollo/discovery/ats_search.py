@@ -269,24 +269,32 @@ AUTO_ATS = {"greenhouse", "lever", "ashby"}
 
 
 def discover(companies, keywords, *, locations=None, remote_ok: bool = True,
-             max_per_source: int = 50, on_company=None) -> list[Job]:
+             max_per_source: int = 50, on_company=None, workers: int = 8) -> list[Job]:
     """companies: list of Company (or (ats, slug) tuples). Returns matching Jobs, deduped by url.
 
     `keywords` and `locations` may be lists or OR-statement strings — both are parsed with
     OR semantics (match ANY). Empty locations = anywhere. `on_company(company, n_jobs)` is
     called after each board, for progress output.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     terms = parse_terms(keywords)
     wanted_locs = parse_terms(locations)
     seen: set[str] = set()
     out: list[Job] = []
-    for c in companies:
-        if isinstance(c, tuple):
-            c = Company(*c)
-        fetch = FETCHERS.get(c.ats)
-        if not fetch:
-            continue
-        found = fetch(c, terms)
+    comps = [Company(*c) if isinstance(c, tuple) else c for c in companies]
+    comps = [c for c in comps if FETCHERS.get(c.ats)]
+
+    def fetch_one(c):
+        try:
+            return FETCHERS[c.ats](c, terms)
+        except Exception:  # noqa: BLE001 — one broken board must not stop the search
+            return []
+
+    # Boards are independent HTTP calls: fetch 8 at a time, then merge in list order.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(fetch_one, comps))
+    for c, found in zip(comps, results):
         for job in found[:max_per_source]:
             if job.url and job.url not in seen and _location_ok(job.location, wanted_locs, remote_ok):
                 job.tags = list(c.tags)

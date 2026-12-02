@@ -356,3 +356,34 @@ def sponsors_check(company: str, config: str = "secret.yaml"):
             extra = (f", {info.get('approvals', 0)} new + transfer H-1B approvals in FY{info.get('latest_year')}"
                      if cc == "US" else "")
             console.print(f"{cc}: {info['name']}{extra}" + ("" if exact else " (approximate match)"))
+
+
+@app.command(name="find-boards")
+def find_boards_cmd(
+    min_approvals: int = typer.Option(10, help="Only employers with at least this many H-1B approvals"),
+    sectors: str = typer.Option("54,51,62,61,52",
+                                help="USCIS industry sectors (54 tech/consulting, 51 software/"
+                                     "info, 62 health, 61 education, 52 finance); '' = all"),
+    limit: int = typer.Option(None, help="Look up only the top N sponsors"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be added"),
+    companies: str = typer.Option(None),
+    config: str = "secret.yaml",
+):
+    """Add Greenhouse/Lever/Ashby boards of H-1B-sponsoring employers to companies.txt."""
+    from .discovery.find_boards import find
+
+    cfg = load_config(config)
+    regs = sponsor_data.load_registers(batch_settings(cfg)["sponsor_data_dir"])
+    if "US" not in regs:
+        console.print("[red]No US H-1B data. Run `jobrollo sponsors import-us FILE` first.[/]")
+        raise typer.Exit(1)
+    path = companies or cfg.get("search", {}).get("companies", "companies.txt")
+    lines = find(regs["US"], path, min_approvals=min_approvals,
+                 sectors=[s.strip() for s in sectors.split(",") if s.strip()],
+                 limit=limit, dry_run=dry_run, log=console.print)
+    for line in lines[:40]:
+        console.print(f"  {line}", highlight=False)
+    if len(lines) > 40:
+        console.print(f"  … and {len(lines) - 40} more")
+    console.print(f"{len(lines)} new boards " + ("found (dry run, nothing written)." if dry_run
+                                                else f"added to {path}."))
