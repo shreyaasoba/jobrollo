@@ -412,7 +412,8 @@ F500_ADZUNA = ["AI Engineer", "Applied AI", "LLM", "GenAI", "Generative AI",
                "Machine Learning Engineer", "ML Engineer", "NLP Engineer", "Forward Deployed",
                "AI Solutions", "AI Architect", "AI Consultant", "Clinical AI", "Healthcare AI",
                "AI Agent", "Evals", "Evaluation Engineer", "Information Extraction",
-               "Document AI"]
+               "Document AI", "Clinical NLP", "Clinical Data Engineer", "Health Data Engineer",
+               "GenAI Solutions", "AI Deployment", "AI Implementation", "Customer Engineer AI"]
 
 
 @app.command(name="f500")

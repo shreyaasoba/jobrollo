@@ -310,3 +310,13 @@ def test_years_required():
     assert years_required("5+ years of professional experience; 7 years preferred experience") == "5+ yrs"
     assert years_required("2 to 4 years of relevant industry experience") == "2-4 yrs"
     assert years_required("We were founded 10 years ago. Salary $150k.") == ""
+
+
+def test_conditional_title_that_says_ai_needs_no_description_proof():
+    tracks = [{"name": "fde", "titles": ["Forward Deployed"],
+               "conditional_titles": ["Customer Engineer", "Senior Consultant"]},
+              {"name": "ai", "titles": ["AI Engineer"], "conditional_titles": ["Machine Learning Engineer"]}]
+    for title in ("Customer Engineer, AI", "Senior Consultant - GenAI"):
+        assert resolve_track({"title": title, "description": ""}, tracks)[0]["name"] == "fde"
+    assert resolve_track({"title": "Customer Engineer", "description": ""}, tracks)[0] is None
+    assert resolve_track({"title": "Machine Learning Engineer", "description": ""}, tracks)[0] is None

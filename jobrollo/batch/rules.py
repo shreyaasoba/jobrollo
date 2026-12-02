@@ -127,6 +127,12 @@ def llm_focused(description: str) -> bool:
     return llm_hits >= 2 and len(TRAINING_TERMS.findall(description)) < llm_hits
 
 
+# A conditional title that itself says AI ("Customer Engineer, AI", "Senior Consultant -
+# GenAI") needs no proof in the description. Not "ML" / "machine learning": an ML Engineer
+# title alone says nothing about LLM product work.
+AI_IN_TITLE = re.compile(r"\b(ai|genai|gen ai|generative ai|llms?|agentic)\b", re.IGNORECASE)
+
+
 def resolve_track(job: dict, tracks: list[dict], lenient: bool = False) -> tuple[dict | None, str]:
     """First track whose titles match wins. Returns (track, reason-if-rejected).
 
@@ -142,7 +148,7 @@ def resolve_track(job: dict, tracks: list[dict], lenient: bool = False) -> tuple
             if health:
                 return t, ""
         if t.get("conditional_titles") and _match(title, t["conditional_titles"]):
-            if llm_focused(desc):
+            if llm_focused(desc) or AI_IN_TITLE.search(title):
                 return t, ""
             if lenient:
                 job["check"] = "check the description is LLM / GenAI work"
