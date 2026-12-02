@@ -118,6 +118,32 @@ def load_registers(data_dir: str = DATA_DIR) -> dict[str, Register]:
     return out
 
 
+CAP_EXEMPT_FILE = "cap_exempt.yaml"
+
+
+def load_cap_exempt(path: str = CAP_EXEMPT_FILE) -> Register | None:
+    """Your list of US H-1B cap-exempt employers (name, aliases, status yes|likely|confirm).
+    Every name and alias points at the same entry. None if the file doesn't exist."""
+    if not os.path.exists(path):
+        return None
+    import yaml
+    with open(path) as f:
+        rows = yaml.safe_load(f) or []
+    employers: dict[str, dict] = {}
+    for r in rows:
+        if not isinstance(r, dict) or not r.get("name"):
+            continue
+        status = r.get("status", "confirm")
+        status = "yes" if status is True else str(status).lower()   # YAML reads bare yes as True
+        info = {"name": r["name"], "status": status, "city": r.get("city", ""),
+                "site": r.get("site", "")}
+        for n in [r["name"], *(r.get("aliases") or [])]:
+            key = normalize(str(n))
+            if key:
+                employers.setdefault(key, info)
+    return Register("CAP_EXEMPT", employers, _now(), path)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 

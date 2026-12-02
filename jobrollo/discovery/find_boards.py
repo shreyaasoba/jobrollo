@@ -95,13 +95,22 @@ def existing_boards(path: str) -> set[tuple[str, str]]:
 
 def find(reg: Register, companies_path: str, min_approvals: int = 10,
          sectors: list[str] | None = None, limit: int | None = None, workers: int = 8,
-         dry_run: bool = False, cache_path: str = CACHE, log=print) -> list[str]:
-    """Probe candidate employers and append the boards found. Returns the new lines."""
+         dry_run: bool = False, cache_path: str = CACHE, log=print,
+         employers: list[dict] | None = None) -> list[str]:
+    """Probe candidate employers and append the boards found. Returns the new lines.
+
+    `employers` (e.g. your cap-exempt list) replaces the H-1B candidates: each is
+    {"name", optional "aliases", optional "tags"}; every name and alias is tried."""
     cache = {}
     if os.path.exists(cache_path):
         with open(cache_path) as f:
             cache = json.load(f)
-    todo = candidates(reg, min_approvals, SECTORS if sectors is None else sectors)
+    if employers is not None:
+        todo = [{"name": n, "years": {"0": 0}, "tags": e.get("tags", []), "label": e["name"]}
+                for e in employers for n in [e["name"], *(e.get("aliases") or [])]
+                if len(normalize(n)) >= 4]
+    else:
+        todo = candidates(reg, min_approvals, SECTORS if sectors is None else sectors)
     if limit:
         todo = todo[:limit]
     new_names = [e["name"] for e in todo if normalize(e["name"]) not in cache]
@@ -128,9 +137,9 @@ def find(reg: Register, companies_path: str, min_approvals: int = 10,
             continue
         have.add((hit[0], hit[1].lower()))
         latest = max(e["years"].values())
-        tags = ["h1b"] + (["health"] if e.get("sector") in HEALTH_SECTORS else []) + (
-            ["size=large"] if latest >= LARGE_AT else [])
-        name = display_name(e["name"])
+        tags = e.get("tags") or (["h1b"] + (["health"] if e.get("sector") in HEALTH_SECTORS
+                                            else []) + (["size=large"] if latest >= LARGE_AT else []))
+        name = display_name(e.get("label") or e["name"])
         lines.append(f"{hit[0]} {hit[1]} {' '.join(tags)} | {name}")
     if lines and not dry_run:
         with open(companies_path, "a") as f:

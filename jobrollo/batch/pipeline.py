@@ -129,9 +129,17 @@ def sponsor_evidence(job: dict, country: str, sponsors: dict) -> dict:
             labels.append("UK licensed sponsor" + approx)
         elif country == "NL":
             labels.append("IND recognised sponsor" + approx)
-    if country == "US" and cap_exempt(job):
-        out["cap_exempt"] = True
-        labels.append("H-1B cap-exempt (no lottery)")
+    if country == "US":
+        listed = (sponsors or {}).get("CAP_EXEMPT")
+        hit = listed.lookup(job.get("company", "")) if listed else None
+        status = hit[0].get("status", "confirm") if hit else ""
+        if status == "yes" or (not hit and cap_exempt(job)):
+            out["cap_exempt"] = True
+            labels.append("H-1B cap-exempt (no lottery)")
+        elif status in ("likely", "confirm"):
+            out["cap_exempt"] = True
+            labels.append(f"{'likely' if status == 'likely' else 'possibly'} H-1B cap-exempt "
+                          "(confirm with HR)")
     out["sponsor"] = "; ".join(labels)
     return out
 
@@ -254,7 +262,7 @@ def score(cands: list[dict], cfg: dict, llm=None, resume_texts: dict | None = No
                 on_progress(i, len(top))
     for c in cands:
         boost = 0
-        if c["nonprofit"] and c["country"] == "US":
+        if (c["nonprofit"] or c.get("cap_exempt")) and c["country"] == "US":
             boost += b["nonprofit_us_boost"]
         if c.get("on_register"):
             full = {"US": b["h1b_boost"] if c.get("h1b", 0) > 0 else 0,

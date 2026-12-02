@@ -237,3 +237,22 @@ def test_us_sponsors_only_keeps_h1b_sponsors_and_cap_exempt():
     # Without the H-1B data loaded, nothing is dropped.
     picked, _, _ = build_batch(jobs, cfg, set(), now=NOW, sponsors={})
     assert len(picked) == 5
+
+
+def test_your_cap_exempt_list_labels_and_passes_the_us_filter(tmp_path):
+    f = tmp_path / "cap_exempt.yaml"
+    f.write_text("- {name: Fred Hutchinson Cancer Center, aliases: [Fred Hutch], status: likely}\n"
+                 "- {name: Oregon Health & Science University, aliases: [OHSU], status: yes}\n"
+                 "- {name: Allen Institute, status: confirm}\n")
+    capx = sponsors.load_cap_exempt(str(f))
+    assert capx.lookup("OHSU")[0]["status"] == "yes"          # bare `yes` in YAML handled
+    jobs = [_job("Fred Hutch"), _job("Oregon Health and Science University"),
+            _job("Allen Institute"), _job("Unlisted Lab")]
+    regs = {"US": Register("US", {}, NOW.isoformat()), "CAP_EXEMPT": capx}
+    cfg = {**CFG, "batch": {**CFG["batch"], "us_sponsors_only": True}}
+    picked, _, rejected = build_batch(jobs, cfg, set(), now=NOW, sponsors=regs)
+    by = {j["company"]: j["sponsor"] for j in picked}
+    assert by == {"Fred Hutch": "likely H-1B cap-exempt (confirm with HR)",
+                  "Oregon Health and Science University": "H-1B cap-exempt (no lottery)",
+                  "Allen Institute": "possibly H-1B cap-exempt (confirm with HR)"}
+    assert rejected["US: no H-1B approvals, not cap-exempt, not a startup"] == 1

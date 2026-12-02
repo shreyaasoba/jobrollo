@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 
 import typer
@@ -204,6 +205,9 @@ def batch(
     regs = sponsor_data.ensure_fresh(b["countries"], b["sponsor_data_dir"],
                                      b["sponsor_max_age_days"],
                                      log=lambda m: console.print(f"[dim]{m}[/]"))
+    capx = sponsor_data.load_cap_exempt(cfg.get("cap_exempt_file", sponsor_data.CAP_EXEMPT_FILE))
+    if capx:
+        regs["CAP_EXEMPT"] = capx
     if "US" in b["countries"] and "US" not in regs and b["us_sponsors_only"]:
         console.print("[yellow]No US H-1B data: US roles are NOT filtered to H-1B sponsors / "
                       "cap-exempt employers this run. Run `jobrollo sponsors import-us FILE`.[/]")
@@ -366,10 +370,13 @@ def find_boards_cmd(
                                      "info, 62 health, 61 education, 52 finance); '' = all"),
     limit: int = typer.Option(None, help="Look up only the top N sponsors"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be added"),
+    from_cap_exempt: bool = typer.Option(False, "--from-cap-exempt",
+                                         help="Look up the employers in cap_exempt.yaml instead"),
     companies: str = typer.Option(None),
     config: str = "secret.yaml",
 ):
-    """Add Greenhouse/Lever/Ashby boards of H-1B-sponsoring employers to companies.txt."""
+    """Add Greenhouse/Lever/Ashby boards of H-1B-sponsoring (or your cap-exempt) employers
+    to companies.txt."""
     from .discovery.find_boards import find
 
     cfg = load_config(config)
@@ -378,9 +385,19 @@ def find_boards_cmd(
         console.print("[red]No US H-1B data. Run `jobrollo sponsors import-us FILE` first.[/]")
         raise typer.Exit(1)
     path = companies or cfg.get("search", {}).get("companies", "companies.txt")
+    employers = None
+    if from_cap_exempt:
+        import yaml
+        capx_path = cfg.get("cap_exempt_file", sponsor_data.CAP_EXEMPT_FILE)
+        rows = yaml.safe_load(open(capx_path)) or [] if os.path.exists(capx_path) else []
+        health = re.compile(r"health|hospital|medic|clinic|cancer|children", re.I)
+        employers = [{"name": r["name"], "aliases": r.get("aliases") or [],
+                      "tags": ["nonprofit"] + (["health"] if health.search(r["name"]) else [])}
+                     for r in rows if isinstance(r, dict) and r.get("name")]
+        console.print(f"{len(employers)} employers from {capx_path}")
     lines = find(regs["US"], path, min_approvals=min_approvals,
                  sectors=[s.strip() for s in sectors.split(",") if s.strip()],
-                 limit=limit, dry_run=dry_run, log=console.print)
+                 limit=limit, dry_run=dry_run, log=console.print, employers=employers)
     for line in lines[:40]:
         console.print(f"  {line}", highlight=False)
     if len(lines) > 40:
