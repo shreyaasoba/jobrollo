@@ -63,6 +63,15 @@ ALIASES = {
 }
 
 
+# Their AI roles nearly always need US citizenship or a security clearance, which short
+# job-site descriptions often leave out. Skipped unless `--include-defense`.
+DEFENSE = ["Lockheed Martin", "Northrop Grumman", "General Dynamics", "RTX",
+           "Raytheon Technologies", "L3Harris Technologies", "Leidos Holdings", "Leidos",
+           "Booz Allen Hamilton", "Booz Allen Hamilton Holding", "Science Applications International",
+           "SAIC", "Huntington Ingalls Industries", "Textron", "CACI International",
+           "BWX Technologies", "Parsons"]
+
+
 def refresh(path: str = LIST_PATH, url: str = SOURCE_URL) -> int:
     """Download the public Fortune 500 CSV and keep the newest year's 500. Returns the count."""
     r = httpx.get(url, timeout=60, follow_redirects=True,
@@ -107,12 +116,19 @@ def load(path: str = LIST_PATH) -> Register | None:
     return Register("F500", employers, str(year), path)
 
 
-def keep_f500(jobs: list[dict], reg: Register) -> list[dict]:
+def keep_f500(jobs: list[dict], reg: Register, skip_defense: bool = True,
+              dropped: dict | None = None) -> list[dict]:
     """Only roles at Fortune 500 employers, each tagged `size=large` and with `f500` info."""
     out = []
+    defense = {normalize(n) for n in DEFENSE}
     for j in jobs:
         hit = reg.lookup(j.get("company", ""))
         if not hit:
+            continue
+        if skip_defense and normalize(hit[0]["name"]) in defense:
+            if dropped is not None:
+                dropped["defense contractor (citizenship / clearance)"] = (
+                    dropped.get("defense contractor (citizenship / clearance)", 0) + 1)
             continue
         j["f500"] = hit[0]
         j["tags"] = [t for t in j.get("tags", []) if not t.startswith("size=")] + ["size=large"]

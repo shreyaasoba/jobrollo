@@ -36,3 +36,15 @@ def test_excel_has_links_and_status_column(tmp_path):
     assert link.hyperlink.target == "https://careers.walmart.com/x"
     assert ws.cell(2, head.index("Status") + 1).value == "To apply"
     assert ws.cell(2, head.index("Years asked") + 1).value == "2-4 yrs"
+
+
+def test_defense_contractors_skipped_by_default(tmp_path):
+    p = tmp_path / "f.csv"
+    p.write_text("rank,name,industry,sector,city,state,year\n"
+                 "50,Lockheed Martin,Aerospace,Defense,Bethesda,MD,2024\n")
+    reg = f500.load(str(p))
+    dropped = {}
+    assert f500.keep_f500([{"company": "Lockheed Martin", "tags": []}], reg, dropped=dropped) == []
+    assert dropped
+    assert len(f500.keep_f500([{"company": "Lockheed Martin", "tags": []}], reg,
+                              skip_defense=False)) == 1

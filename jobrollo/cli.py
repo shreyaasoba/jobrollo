@@ -421,6 +421,9 @@ def f500_cmd(
     jsearch: bool = typer.Option(True, "--jsearch/--no-jsearch",
                                  help="Also use JSearch (~8 of your monthly requests)"),
     max_per_company: int = typer.Option(5, help="At most this many roles per company"),
+    include_defense: bool = typer.Option(False, "--include-defense",
+                                         help="Keep defense contractors (Lockheed, Northrop…): "
+                                              "their roles usually need US citizenship"),
     include_senior: bool = typer.Option(False, "--include-senior",
                                         help="Keep Senior titles too (normally skipped at "
                                              "large companies)"),
@@ -457,7 +460,8 @@ def f500_cmd(
     console.print(f"Searching the job services (US, last {days} days)…")
     market = search_all(agg, ["US"], log=lambda m: console.print(f"[dim]{m}[/]"))
     jobs = enrich([j.as_dict() for j in market], [], cfg)
-    big = f500.keep_f500(jobs, reg)
+    dropped: dict = {}
+    big = f500.keep_f500(jobs, reg, skip_defense=not include_defense, dropped=dropped)
     console.print(f"  {len(market)} roles found; {len(big)} at Fortune 500 companies")
     if include_senior:
         for j in big:
@@ -470,6 +474,7 @@ def f500_cmd(
                                      batch_settings(cfg)["sponsor_max_age_days"],
                                      log=lambda m: console.print(f"[dim]{m}[/]"))
     cands, rejected = screen(big, cfg, tracker.seen(), datetime.now(timezone.utc), sponsors=regs)
+    rejected.update(dropped)
     score(cands, cfg)
     cands.sort(key=lambda c: (-c["fit"], c["age_hours"]))
     per: dict[str, int] = {}
