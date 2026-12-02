@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import re
 
-from ..answers import CONSENT, resolve_answer_with_source
+from ..answers import CONSENT, _resolve_llm, resolve_fact
+from ..my_answers import ALT
 from ..llm import ASK_HUMAN
 from .actions import Action
 from .perception import Field, Observation
@@ -37,9 +38,16 @@ TOOL_FOR_KIND = {
 }
 
 
+YES = re.compile(r"^\s*(yes|y|true|i (agree|accept|acknowledge|consent|confirm))\b", re.IGNORECASE)
+NO = re.compile(r"^\s*(no|n|false)\b", re.IGNORECASE)
+
+
 class Policy:
-    def __init__(self, llm):
+    def __init__(self, llm, ai_for_optional: bool = False):
         self.llm = llm
+        # Drafting an answer takes the local model 10-60 s. Optional questions nobody has
+        # answered before ("Anything else?", "Pronouns") are skipped unless this is on.
+        self.ai_for_optional = ai_for_optional
 
     def decide(self, obs: Observation, profile: dict, answers: dict, memory) -> Action:
         pending = obs.actionable()
@@ -52,29 +60,43 @@ class Policy:
         if fld.kind == "file" or RESUME_HINT.search(fld.label):
             return Action(tool="upload_resume", ref=fld.ref, reason="attach résumé")
 
-        # Multi-selects (e.g. "languages, check all that apply") and lone consent checkboxes
-        # are judgment calls we won't make for the candidate.
-        if fld.kind == "multiselect":
-            return Action(tool="flag_for_human", ref=fld.ref,
-                          reason="Multi-select — please choose the applicable options")
-        if fld.kind == "checkbox":
-            return Action(tool="flag_for_human", ref=fld.ref,
-                          reason="Checkbox/consent — your decision")
-
         if not fld.label.strip():
+            if not fld.required:
+                return Action(tool="skip", ref=fld.ref, reason="optional field with no question")
             return Action(tool="flag_for_human", ref=fld.ref,
                           reason="Field has no visible question — please check it")
 
-        # A grounded value — remembered, else resolved (bank → profile → honest LLM).
+        # A grounded value: remembered, else your files / answer bank / profile (no AI).
         value, source = memory.recall(fld.label), "memory"
         if value is None:
-            value, source = resolve_answer_with_source(fld.label, profile, answers, self.llm)
+            value, source = resolve_fact(fld.label, profile, answers), "fact"
+
+        # Checkbox questions are answered only from your answers, never by the AI.
+        if fld.kind in ("multiselect", "checkbox"):
+            if value and value != ASK_HUMAN:
+                if fld.kind == "checkbox" and NO.match(value):
+                    return Action(tool="skip", ref=fld.ref, reason="your answer is No — unchecked")
+                if fld.kind == "checkbox" and YES.match(value):
+                    return Action(tool="check_box", ref=fld.ref, value=value, reason="your answer")
+                return Action(tool="pick_many", ref=fld.ref, value=value, reason="your answer")
+            if fld.kind == "multiselect":
+                return Action(tool="flag_for_human", ref=fld.ref,
+                              reason="Multi-select — please choose the applicable options")
+            return Action(tool="flag_for_human", ref=fld.ref,
+                          reason="Checkbox/consent — your decision")
+
+        if value is None:
+            if not fld.required and not self.ai_for_optional:
+                return Action(tool="skip", ref=fld.ref, reason="optional, no saved answer")
+            value, source = _resolve_llm(fld.label, profile, self.llm), "llm"
 
         if value == ASK_HUMAN or value == "":
             reason = ("Consent question — your decision" if CONSENT.search(fld.label)
                       else "Not answerable truthfully from profile")
             return Action(tool="flag_for_human", ref=fld.ref, reason=reason)
 
+        if fld.kind in ("text", "textarea"):
+            value = value.split(ALT)[0]          # a text box takes your first answer
         if source != "memory":
             memory.remember(fld.label, value, persist=source == "fact")
         tool = TOOL_FOR_KIND.get(fld.kind, "flag_for_human")

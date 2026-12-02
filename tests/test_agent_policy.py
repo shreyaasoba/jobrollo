@@ -114,8 +114,10 @@ def test_consent_answer_she_typed_before_is_reused():
 
 def test_unlabelled_field_is_flagged_without_an_llm_call():
     llm = CountingLLM()
-    obs = Observation("u", [Field("f0", "textarea", "")])
+    obs = Observation("u", [Field("f0", "textarea", "", required=True)])
     assert Policy(llm).decide(obs, PROFILE, {}, _mem()).tool == "flag_for_human"
+    obs = Observation("u", [Field("f0", "textarea", "")])          # optional: skipped quietly
+    assert Policy(llm).decide(obs, PROFILE, {}, _mem()).tool == "skip"
     assert llm.calls == 0
 
 
@@ -148,3 +150,101 @@ def test_agent_prints_one_line_per_field(monkeypatch):
     res = agent.run(page, PROFILE, {})
     assert res.filled == ["Email"]
     assert lines[0].startswith("  ✓ Email ←") and lines[1].startswith("  ⚑ left for you: Data sharing")
+
+
+# ---- my_answers.yaml, closest option, speed ----------------------------------------------
+
+def _mine(tmp_path, text):
+    from jobrollo import my_answers
+    f = tmp_path / "my_answers.yaml"
+    f.write_text(text)
+    return my_answers.load(str(f))
+
+
+def test_my_answers_file_answers_choices_checkboxes_and_text(tmp_path):
+    mine = _mine(tmp_path, """
+- q: how did you (hear|find)
+  a: [LinkedIn, Job board, Other]
+- q: privacy (policy|notice)
+  a: yes
+- q: current company|currently employed
+  a: Acme AI
+- q: notice period
+  a: 1 month
+  country: UK
+""")
+    llm = CountingLLM()
+    ans = {"_mine": mine, "how_did_you_hear": "Referral"}
+    pol = Policy(llm)
+    act = pol.decide(Observation("u", [Field("f0", "multiselect", "How did you hear about Twilio?",
+                                             ["Indeed", "LinkedIn", "Other"])]), PROFILE, ans, _mem())
+    assert (act.tool, act.value) == ("pick_many", "LinkedIn || Job board || Other")   # file wins
+    act = pol.decide(Observation("u", [Field("f0", "checkbox", "I have read the Applicant Privacy "
+                                             "Policy", ["I agree"])]), PROFILE, ans, _mem())
+    assert act.tool == "check_box"
+    act = pol.decide(Observation("u", [Field("f0", "text", "Current company", required=True)]),
+                     PROFILE, ans, _mem())
+    assert (act.tool, act.value) == ("fill_text", "Acme AI")
+    from jobrollo import my_answers
+    assert my_answers.match(my_answers.for_country(mine, "US"), "Notice period") is None
+    assert my_answers.match(my_answers.for_country(mine, "UK"), "Notice period") == "1 month"
+    assert llm.calls == 0
+
+
+def test_previously_employed_checkbox_group_uses_the_answer_bank():
+    act = Policy(CountingLLM()).decide(
+        Observation("u", [Field("f0", "multiselect", "Have you ever been previously employed by "
+                                "Spotify?", ["Yes", "No"])]),
+        PROFILE, {"previously_worked_here": "No"}, _mem())
+    assert (act.tool, act.value) == ("pick_many", "No")
+
+
+def test_optional_question_without_a_saved_answer_is_skipped_without_ai():
+    llm = CountingLLM()
+    act = Policy(llm).decide(Observation("u", [Field("f0", "textarea", "Anything else?")]),
+                             PROFILE, {}, _mem())
+    assert act.tool == "skip" and llm.calls == 0
+    act = Policy(llm, ai_for_optional=True).decide(
+        Observation("u", [Field("f0", "textarea", "Anything else?")]), PROFILE, {}, _mem())
+    assert llm.calls == 1
+
+
+def test_closest_option_matching():
+    from jobrollo.agent.actions import _best_match
+    assert _best_match("No", ["Yes", "I am not sure", "No, I have not"]) == 2
+    assert _best_match("Masters", ["Bachelor's Degree", "Master's Degree"]) == 1
+    assert _best_match("LinkedIn || Other", ["Indeed", "Other"]) == 1
+    assert _best_match("Yes", ["Yes, I am authorized", "No"]) == 0
+    assert _best_match("No", ["I am not a protected veteran"]) is None
+
+
+def test_office_days_and_reworded_learned_questions():
+    from jobrollo.answers import fuzzy_learned, resolve_fact
+    q = ("This role is based in our Boston, MA office. Will you come into the Boston office "
+         "five (5) times per week for this role?")
+    assert resolve_fact(q, PROFILE, {"comfortable_onsite": "Yes"}) == "Yes"
+    saved = {"what ai tools do you use day to day and how?": "Claude, Cursor"}
+    assert fuzzy_learned("What AI tools do you use day-to-day, and how?", saved) == "Claude, Cursor"
+    assert fuzzy_learned("What tools do you use for testing?", saved) is None
+
+
+def test_agent_reads_the_form_once_per_round_not_once_per_field(monkeypatch):
+    from jobrollo.agent import core
+    fields = [Field(f"f{i}", "text", lab) for i, lab in enumerate(["Email", "First name", "Last name"])]
+    state = {"filled": set(), "reads": 0}
+
+    def fake_perceive(page):
+        state["reads"] += 1
+        return Observation("u", [Field(f.ref, f.kind, f.label, f.options,
+                                       "x" if f.ref in state["filled"] else "") for f in fields])
+
+    def fake_execute(action, page, resume):
+        state["filled"].add(action.ref)
+        from jobrollo.agent.actions import ActionResult
+        return ActionResult(ok=True)
+
+    monkeypatch.setattr(core, "perceive", fake_perceive)
+    monkeypatch.setattr(core, "execute", fake_execute)
+    page = type("P", (), {"url": "https://jobs.ashbyhq.com/acme/1"})()
+    res = core.Agent(FakeLLM(), resume_path="").run(page, PROFILE, {})
+    assert len(res.filled) + len(res.flagged) == 3 and state["reads"] == 2

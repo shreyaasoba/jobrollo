@@ -19,6 +19,9 @@ ToolName = Literal[
     "select_option",   # choose an option in a native <select> or react-select
     "click_choice",    # pick a radio / button-toggle / listbox option by visible text
     "upload_resume",   # attach the résumé to the file input
+    "check_box",       # tick a single checkbox (your answer was Yes / I agree)
+    "pick_many",       # tick the option(s) of a checkbox group that match your answer
+    "skip",            # leave an optional field empty (nothing saved to answer it with)
     "flag_for_human",  # leave this field for the human, with a reason (honesty)
     "finish",          # nothing left to do on this page
 ]
@@ -62,17 +65,38 @@ _DECLINE = ("decline", "do not want", "don't want", "dont want", "prefer not",
             "don't wish", "dont wish", "do not wish", "not to answer", "wish not")
 
 
+ALT = " || "   # "first of these the form offers" (my_answers.yaml lists)
+
+
+def _n(t: str) -> str:
+    t = re.sub(r"[’'`]", "", (t or "").strip().lower())
+    return re.sub(r"\s+", " ", t)
+
+
 def _best_match(want: str, texts: list[str]) -> int | None:
-    """Index of the option that best matches `want`, or None. Robust to EEO phrasing."""
-    w = (want or "").strip().lower()
+    """Index of the option closest to `want` (or to the first of its " || " alternatives that
+    the form offers), or None. Robust to EEO phrasing, apostrophes and Yes/No wording."""
+    for alt in (want or "").split(ALT):
+        idx = _match_one(alt, texts)
+        if idx is not None:
+            return idx
+    return None
+
+
+def _contains(big: str, small: str) -> bool:
+    return bool(small) and re.search(r"(?<![a-z0-9])" + re.escape(small) + r"(?![a-z0-9])", big) is not None
+
+
+def _match_one(want: str, texts: list[str]) -> int | None:
+    w = _n(want)
     if not w:
         return None
-    norm = [t.strip().lower() for t in texts]
+    norm = [_n(t) for t in texts]
     for i, t in enumerate(norm):                       # exact
         if t == w:
             return i
-    for i, t in enumerate(norm):                       # substring either direction
-        if t and (w in t or t in w):
+    for i, t in enumerate(norm):                       # whole words, either direction
+        if t and (_contains(t, w) or (len(t) >= 2 and _contains(w, t))):
             return i
     if any(d in w for d in _DECLINE):                  # decline synonyms
         for i, t in enumerate(norm):
@@ -84,7 +108,11 @@ def _best_match(want: str, texts: list[str]) -> int | None:
         s = len(wt & set(re.findall(r"[a-z]+", t)))
         if s > score:
             best, score = i, s
-    return best if score >= 2 else None
+    if score >= 2:
+        return best
+    import difflib                                     # near-spellings: "Masters" ~ "Master"
+    close = difflib.get_close_matches(w, norm, n=1, cutoff=0.85)
+    return norm.index(close[0]) if close else None
 
 
 def _select_option(a: Action, page, _r) -> ActionResult:
@@ -98,12 +126,33 @@ def _select_option(a: Action, page, _r) -> ActionResult:
     except Exception:
         pass
     loc.click()                                        # react-select: open, then click option
-    page.wait_for_timeout(350)
-    els = page.query_selector_all("[role=option], .select__option, li[role=option]")
-    idx = _best_match(a.value, [e.inner_text() for e in els])
+    page.wait_for_timeout(300)
+    opt_sel = "[role=option], .select__option, li[role=option]"
+    els = page.query_selector_all(opt_sel)
+    idx = _best_match(a.value, [_safe_text(e) for e in els])
+    if idx is None:
+        # An autocomplete (Location, School): type, wait for suggestions, pick the closest —
+        # or the first suggestion that contains what was typed ("Austin" → "Austin, TX").
+        first = (a.value or "").split(ALT)[0]
+        typed = first.split(",")[0].strip()
+        try:
+            loc.fill(typed)
+        except Exception:  # noqa: BLE001
+            page.keyboard.type(typed)
+        page.wait_for_timeout(1200)
+        els = page.query_selector_all(opt_sel)
+        texts = [_safe_text(e) for e in els]
+        idx = _best_match(a.value, texts)
+        if idx is None:
+            idx = next((i for i, t in enumerate(texts) if _contains(_n(t), _n(typed))), None)
     if idx is not None:
+        label = _safe_text(els[idx]).strip()
         els[idx].click()
-        return ActionResult(ok=True, detail=f"picked {els[idx].inner_text().strip()}")
+        return ActionResult(ok=True, detail=f"picked {label}")
+    try:
+        page.keyboard.press("Escape")
+    except Exception:  # noqa: BLE001
+        pass
     return ActionResult(ok=False, detail=f"no option matched {a.value!r}")
 
 
@@ -157,6 +206,40 @@ def _click_choice(a: Action, page, _r) -> ActionResult:
     return ActionResult(ok=False, detail=f"no choice matched {a.value!r}")
 
 
+def _check(el) -> None:
+    """Tick a checkbox, including the styled ones whose real <input> is hidden."""
+    try:
+        el.check(timeout=1500)
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    el.evaluate("e => { if (!e.checked) (e.labels && e.labels[0] ? e.labels[0] : e).click(); }")
+
+
+def _check_box(a: Action, page, _r) -> ActionResult:
+    el = page.query_selector(f"[data-la-ref='{a.ref}']")
+    if not el:
+        return ActionResult(ok=False, detail="checkbox not found")
+    _check(el)
+    return ActionResult(ok=True, detail="checked")
+
+
+def _pick_many(a: Action, page, _r) -> ActionResult:
+    els = page.query_selector_all(f"[data-la-opt='{a.ref}']")
+    if not els:
+        one = page.query_selector(f"[data-la-ref='{a.ref}']")
+        els = [one] if one else []
+    idx = _best_match(a.value, [_radio_label(e) for e in els])
+    if idx is None:
+        return ActionResult(ok=False, detail=f"no option matched {a.value!r}")
+    _check(els[idx])
+    return ActionResult(ok=True, detail=f"ticked {_radio_label(els[idx])}")
+
+
+def _skip(a: Action, _page, _r) -> ActionResult:
+    return ActionResult(ok=True, detail=f"skipped: {a.reason}")
+
+
 def _safe_text(e) -> str:
     try:
         return e.inner_text()
@@ -185,6 +268,9 @@ _DISPATCH = {
     "select_option": _select_option,
     "click_choice": _click_choice,
     "upload_resume": _upload_resume,
+    "check_box": _check_box,
+    "pick_many": _pick_many,
+    "skip": _skip,
     "flag_for_human": _flag,
     "finish": _finish,
 }

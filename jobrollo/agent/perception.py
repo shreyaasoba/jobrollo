@@ -92,9 +92,10 @@ def _extract_fields(page) -> list[Field]:
             pass
         label = (label or "").strip()
         if label.lower() in {"search", "search jobs", "keyword"}:
-            return
+            return ref
         fields.append(Field(ref=ref, kind=kind, label=label,
                             options=options or [], value=value or "", required=required))
+        return ref
 
     # 1. Radio + checkbox groups (grouped by `name`). A radio/checkbox's OWN label is the
     #    option ("Yes"/"English"); the real QUESTION lives on the card/fieldset container.
@@ -117,13 +118,21 @@ def _extract_fields(page) -> list[Field]:
             yesno = _yesno_buttons(first)
             if yesno:   # Ashby Yes/No: a hidden checkbox driven by "Yes" / "No" buttons
                 question = _label_for(first) or _clean_label(_container_text(first), yesno)
-                add(first, "choice", question, yesno, "", _required(first))
+                add(first, "choice", question, yesno, _yesno_value(first), _required(first))
                 continue
             opts = [o for o in (_own_label(e) for e in els) if o]
             question = _clean_label(_container_text(first), opts) or _label_for(first)
             required = any(_required(e) for e in els)
             kind = group_kind if len(els) > 1 else ("choice" if typ == "radio" else "checkbox")
-            add(first, kind, question, opts, "", required)
+            # What's ticked now, so answered questions aren't redone and your own picks can be
+            # saved for next time ("A || B" for several).
+            ticked = [_own_label(e) or "Yes" for e in els if _checked(e)]
+            ref = add(first, kind, question, opts, " || ".join(ticked), required)
+            for e in els:   # every option points at its question, for ticking later
+                try:
+                    e.evaluate("(e, r) => e.setAttribute('data-la-opt', r)", ref)
+                except Exception:
+                    pass
 
     # 2. Everything else (text, textarea, native + react selects). Skip already-tagged radios.
     for el in page.query_selector_all(
@@ -190,6 +199,26 @@ def _yesno_buttons(el) -> list[str]:
     return opts if {o.lower() for o in opts} >= {"yes", "no"} else []
 
 
+def _checked(el) -> bool:
+    try:
+        return bool(el.evaluate("e => e.checked"))
+    except Exception:
+        return False
+
+
+def _yesno_value(el) -> str:
+    js = """e => {
+      const c = e.closest('[class*=yesno], [class*=YesNo]');
+      const b = c && c.querySelector('button[aria-pressed=true], button[class*=active], '
+                                     + 'button[class*=selected], button[class*=Selected]');
+      return b ? b.innerText.trim() : '';
+    }"""
+    try:
+        return el.evaluate(js) or ""
+    except Exception:
+        return ""
+
+
 def _own_label(el) -> str:
     """A radio/checkbox's OWN label — the option text (Yes / English / I consent)."""
     for js in (
@@ -248,12 +277,13 @@ def _classify(el):
         return "textarea", [], el.input_value() if _has_value(el) else ""
     if tag == "select":
         opts = [o.inner_text().strip() for o in el.query_selector_all("option")]
-        return "select", opts, ""
+        value = el.evaluate("e => e.selectedIndex > 0 ? e.options[e.selectedIndex].text : ''")
+        return "select", opts, (value or "").strip()
     if tag == "input":
         # A React-select / autocomplete renders as a text input inside a select control.
         # Treat it as a dropdown so the action layer opens it and clicks the option.
         if _is_combo(el):
-            return "select", [], ""
+            return "select", [], _combo_value(el)
         return "text", [], el.input_value() if _has_value(el) else ""
     role = (el.get_attribute("role") or "").lower()
     if role in {"combobox", "radiogroup", "group"}:
@@ -279,6 +309,20 @@ def _is_combo(el) -> bool:
         ))
     except Exception:
         return False
+
+
+def _combo_value(el) -> str:
+    """The option shown in a React-select / autocomplete, or its typed text."""
+    js = """e => {
+      const c = e.closest('[class*=select__control],[class*=Select__control],[class*=-control]');
+      const v = c && c.querySelector('[class*=single-value],[class*=singleValue],'
+                                     + '[class*=multi-value__label],[class*=multiValue]');
+      return v ? v.innerText : (e.value || '');
+    }"""
+    try:
+        return re.sub(r"\s+", " ", el.evaluate(js) or "").strip()
+    except Exception:
+        return ""
 
 
 def _has_value(el) -> bool:
@@ -313,7 +357,6 @@ def _required(el) -> bool:
         if el.evaluate("e => { const c = e.closest('[class*=fieldEntry],[class*=FieldEntry]');"
                        "return !!(c && c.querySelector('label[class*=required]')); }"):
             return True
-        lab = _label_for(el)
         return "*" in (el.evaluate("e => (e.closest('[class*=field],fieldset)||{}).innerText || ''") or "")
     except Exception:
         return False

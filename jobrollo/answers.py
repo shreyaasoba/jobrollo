@@ -35,7 +35,8 @@ BANK_PATTERNS: list[tuple[str, str]] = [
     (r"disability", "disability_status"),
     (r"comfortable.*remote|open to remote", "comfortable_remote"),
     (r"comfortable.*hybrid|open to hybrid", "comfortable_hybrid"),
-    (r"comfortable.*onsite|on-?site|commut", "comfortable_onsite"),
+    (r"comfortable.*onsite|on-?site|commut|in[- ]office|\bin(to)? (the |our )?(\w+,? )?(\w+ )?office\b|"
+     r"office .*(days|times) (a|per) week", "comfortable_onsite"),
     (r"currently reside|do you reside|reside in the (us|united states)", "currently_reside_us"),
     (r"start date|when can you start|available to start|earliest", "earliest_start"),
     (r"notice period", "notice_period"),
@@ -86,14 +87,49 @@ def resolve_answer_with_source(label: str, profile: dict, answers: dict, llm) ->
     return _resolve_llm(label, profile, llm), "llm"
 
 
+def resolve_fact(label: str, profile: dict, answers: dict) -> str | None:
+    """A grounded answer without the LLM (your files, the answer bank, profile facts), the
+    ASK_HUMAN sentinel, or None when only the LLM could answer."""
+    return _resolve_fact(label, profile, answers)
+
+
+_STOP = {"the", "a", "an", "you", "your", "are", "do", "is", "to", "of", "in", "for", "this",
+         "at", "or", "and", "with", "have", "been", "be", "please", "will", "we", "our", "us"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _STOP}
+
+
+def fuzzy_learned(label: str, learned: dict[str, str], cutoff: float = 0.8) -> str | None:
+    """A saved answer for a reworded version of this question ("Are you currently employed
+    at X?" vs "Are you employed at X currently?"): most of the meaningful words must match."""
+    want = _words(label)
+    if len(want) < 3:
+        return None
+    best, score = None, 0.0
+    for q, a in learned.items():
+        have = _words(q)
+        s = len(want & have) / len(want | have) if have else 0.0
+        if s > score:
+            best, score = a, s
+    return best if score >= cutoff else None
+
+
 def _resolve_fact(label: str, profile: dict, answers: dict) -> str | None:
     ll = label.lower()
 
     # 0. An answer the person typed for this exact question on an earlier form.
     from .learned import norm
-    learned = (answers.get("_learned") or {}).get(norm(label))
+    from .my_answers import match as mine
+    saved = answers.get("_learned") or {}
+    learned = saved.get(norm(label))
     if learned:
         return learned
+    # 0b. Her own answers file (my_answers.yaml), then reworded versions of saved questions.
+    out = mine(answers.get("_mine") or [], label) or fuzzy_learned(label, saved)
+    if out:
+        return out
 
     if CONSENT.search(ll):
         return ASK_HUMAN

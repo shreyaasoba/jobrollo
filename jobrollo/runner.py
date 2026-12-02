@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from rich.console import Console
 from rich.panel import Panel
 
-from . import learned
+from . import learned, my_answers
 from .agent import Agent
 from .answers import salary_for
 from .tracker import Tracker
@@ -57,15 +57,22 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
         warm_up(llm)
     agent = Agent(llm, resume_path=profile.get("resume_path", ""),
                   step_budget=r_cfg.get("step_budget", 60),
-                  log=lambda m: console.print(m, highlight=False))
+                  log=lambda m: console.print(m, highlight=False),
+                  ai_for_optional=r_cfg.get("ai_for_optional", False))
+    mine = my_answers.load(cfg.get("my_answers_file", my_answers.PATH))
+    if mine:
+        console.print(f"[dim]{len(mine)} answers from {cfg.get('my_answers_file', my_answers.PATH)}[/]")
+    answers = {**answers, "_mine_all": mine}
     upload_name = (cfg.get("batch") or {}).get("upload_filename")
     gh_slugs = _greenhouse_slugs(cfg)
     board = TabBoard(tracker)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=b.get("headless", False),
-                                    slow_mo=b.get("slow_mo_ms", 250))
+                                    slow_mo=b.get("slow_mo_ms", 0))
         context = browser.new_context(accept_downloads=True)
+        # A field that can't be clicked fails in seconds instead of Playwright's 30 s default.
+        context.set_default_timeout(r_cfg.get("action_timeout_ms", 4000))
 
         for i, job in enumerate(jobs, 1):
             if len(board.tabs) >= max_tabs:
@@ -79,7 +86,7 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
                 board.add(tab)
             board.poll()
             if i < len(jobs):
-                board.wait(seconds=b.get("throttle_between_jobs_s", 20))
+                board.wait(seconds=b.get("throttle_between_jobs_s", 2))
 
         if board.tabs:
             console.print("\n[bold cyan]All forms are filled.[/] Finish and submit the open tabs in "
@@ -112,7 +119,8 @@ def _fill_one(job, n, context, agent, profile, answers, cfg, upload_name, gh_slu
         "description": job.get("description", "")[:3000]}}
     job_answers = {**answers,
                    **(cfg.get("answers_by_country") or {}).get(country, {}),
-                   "_learned": learned.for_country(learned.load(), country)}
+                   "_learned": learned.for_country(learned.load(), country),
+                   "_mine": my_answers.for_country(answers.get("_mine_all") or [], country)}
     salary = salary_for(cfg.get("salary_by_location") or [], country, job.get("location", ""))
     if salary:
         job_answers["salary_expectation"] = salary
@@ -349,6 +357,9 @@ def _report(result) -> None:
         f"[green]Filled ({len(result.filled)}) in {result.steps} agent steps:[/] "
         + ", ".join(result.filled[:20]),
     ]
+    if result.skipped:
+        body.append(f"[dim]Skipped optional ({len(result.skipped)}): "
+                    + ", ".join(s[:40] for s in result.skipped[:8]) + "[/]")
     if result.flagged:
         body.append("\n[bold yellow]Left for you (couldn't answer honestly):[/]")
         body += [f"  • {f.label} — {f.reason}" for f in result.flagged]

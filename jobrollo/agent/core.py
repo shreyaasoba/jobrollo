@@ -34,6 +34,14 @@ def _fkey(f) -> str:
     return _key(f.label) or f"__{f.kind}:{'|'.join(f.options[:3])}"
 
 
+def _present(page, ref: str) -> bool:
+    """Is the field still on the page? (False after a re-render replaced it.)"""
+    try:
+        return page.locator(f"[data-la-ref='{ref}']").count() > 0
+    except Exception:  # noqa: BLE001 — test doubles / odd pages: assume it is
+        return True
+
+
 @dataclass
 class Flag:
     label: str
@@ -45,14 +53,16 @@ class AgentResult:
     url: str
     filled: list[str] = field(default_factory=list)
     flagged: list[Flag] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
     resume_attached: bool = False
     steps: int = 0
     stopped_reason: str = ""
 
 
 class Agent:
-    def __init__(self, llm, resume_path: str, step_budget: int = 60, log=None):
-        self.policy = Policy(llm)
+    def __init__(self, llm, resume_path: str, step_budget: int = 60, log=None,
+                 ai_for_optional: bool = False):
+        self.policy = Policy(llm, ai_for_optional=ai_for_optional)
         self.resume_path = resume_path
         self.step_budget = step_budget
         self.log = log or (lambda msg: None)   # one line per field, so progress is visible
@@ -64,44 +74,55 @@ class Agent:
         # reassigns f0..fN every cycle, and choice/select fields don't report a value back,
         # so a ref- or value-based guard would re-act them forever.
         handled: set[str] = set()
-        stalls = 0
+        stalls, steps = 0, 0
 
-        for step in range(self.step_budget):
-            res.steps = step + 1
+        # Read the form once, handle every field on it, then read again only to catch
+        # questions that appeared because of an answer (re-reading after each field was
+        # most of the time a form took).
+        while steps < self.step_budget and not res.stopped_reason:
             obs = perceive(page)
-
             if obs.at_submit_step:
                 res.stopped_reason = "reached submit/review step — human gate"
                 break
-
             pending = [f for f in obs.actionable() if _fkey(f) not in handled]
             if not pending:
                 res.stopped_reason = "no actionable fields left"
                 break
 
-            fld = pending[0]
-            obs = Observation(url=obs.url, fields=pending, at_submit_step=False)
-            t0 = time.monotonic()
-            action = self.policy.decide(obs, profile, answers, mem)
-            took = time.monotonic() - t0
+            for fld in pending:
+                if steps >= self.step_budget:
+                    break
+                if not _present(page, fld.ref):
+                    if fld is pending[0]:      # can't be found even freshly read: give up on it
+                        handled.add(_fkey(fld))
+                        continue
+                    break        # the form re-rendered: read it again before going on
+                steps += 1
+                res.steps = steps
+                one = Observation(url=obs.url, fields=[fld], at_submit_step=False)
+                t0 = time.monotonic()
+                action = self.policy.decide(one, profile, answers, mem)
+                took = time.monotonic() - t0
+                if action.tool == "finish":
+                    res.stopped_reason = "policy finished"
+                    break
 
-            if action.tool == "finish":
-                res.stopped_reason = "policy finished"
-                break
+                # One key per field, used for BOTH filtering and marking, so nothing loops —
+                # even fields with empty labels (keyed by kind+options as a fallback).
+                handled.add(_fkey(fld))
+                ok_before = len(res.filled)
+                self._apply(action, page, one, res, mem)
+                self._log_step(fld, action, len(res.filled) > ok_before, took)
 
-            # One key per field, used for BOTH filtering and marking, so nothing loops —
-            # even fields with empty labels (keyed by kind+ref as a fallback).
-            handled.add(_fkey(fld))
-            ok_before = len(res.filled)
-            self._apply(action, page, obs, res, mem)
-            self._log_step(fld, action, len(res.filled) > ok_before, took)
-
-            # Safety net: if several actions in a row neither fill nor flag, stop for the human.
-            progressed = len(res.filled) > ok_before or action.tool == "flag_for_human"
-            stalls = 0 if progressed else stalls + 1
-            if stalls >= 6:
-                res.stopped_reason = "no progress — stopping for human review"
-                break
+                # Safety net: several actions in a row that neither fill nor flag → stop.
+                progressed = (len(res.filled) > ok_before
+                              or action.tool in {"flag_for_human", "skip", "upload_resume"})
+                stalls = 0 if progressed else stalls + 1
+                if stalls >= 6:
+                    res.stopped_reason = "no progress — stopping for human review"
+                    break
+        if not res.stopped_reason:
+            res.stopped_reason = "step budget used up"
 
         mem.flush()
         return res
@@ -114,6 +135,8 @@ class Agent:
         ai = f" (AI, {took:.0f}s)" if took >= 3 else ""
         if action.tool == "flag_for_human":
             self.log(f"  ⚑ left for you: {q} — {action.reason}")
+        elif action.tool == "skip":
+            pass
         elif action.tool == "upload_resume":
             self.log(f"  📎 résumé {'attached' if self.resume_path else 'missing'}")
         elif filled:
@@ -126,6 +149,11 @@ class Agent:
         if action.tool == "flag_for_human":
             label = self._label(obs, action.ref)
             res.flagged.append(Flag(label, action.reason or "left for human"))
+            return
+        if action.tool == "skip":
+            label = self._label(obs, action.ref)
+            if label:
+                res.skipped.append(label)
             return
         out = execute(action, page, self.resume_path)
         if action.tool == "upload_resume":

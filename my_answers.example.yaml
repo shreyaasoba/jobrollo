@@ -1,0 +1,15 @@
+# Copy to my_answers.yaml (git-ignored) and make it yours.
+# Each entry: `q` = words/regex that appear in the question, `a` = your answer.
+# A list in `a` means "the first of these the form offers". For dropdowns, radio buttons and
+# checkboxes JobRollo picks the closest option. Optional `country: UK` limits an entry.
+# Entries are checked top to bottom, before JobRollo's built-in rules.
+- q: how did you (hear|find|learn)|where did you (hear|find)|source of (your )?application
+  a: [LinkedIn, Job board, Online job board, Company website, Other]
+- q: sexual orientation
+  a: [I prefer not to answer, Prefer not to say, Decline to self-identify, I don't wish to answer]
+- q: pronoun
+  a: [Prefer not to say, I prefer not to answer, Decline to self-identify]
+- q: current (company|employer)|currently employed (at|by)|most recent(ly)? (company|employer)|company .*currently employed
+  a: Acme Inc
+- q: privacy (policy|notice)|applicant privacy
+  a: "Yes"
