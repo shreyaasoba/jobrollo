@@ -150,23 +150,29 @@ def adzuna(cfg: dict, countries: list[str], exclude: list[str], log=print) -> li
             if country not in ADZUNA_COUNTRIES:
                 continue
             for query in (cfg.get("queries") or {}).get(country, []):
-                if not budget.take():
-                    log(f"  Adzuna: request cap ({budget.limit}) reached")
-                    return jobs
-                params = {"app_id": app_id, "app_key": app_key, "title_only": query,
-                          "max_days_old": int(cfg.get("max_days_old", 2)),
-                          "results_per_page": int(cfg.get("results_per_page", 50)),
-                          "sort_by": "date", "content-type": "application/json"}
-                url = f"https://api.adzuna.com/v1/api/jobs/{COUNTRY_PARAM[country]}/search/1"
-                try:
-                    r = client.get(url, params=params)
-                    r.raise_for_status()
-                    data = r.json().get("results") or []
-                except Exception as e:  # noqa: BLE001
-                    log(f"  Adzuna {country} '{query}': {type(e).__name__}: {str(e)[:100]}")
-                    continue
-                found = [j for j in (parse_adzuna(d, country) for d in data)
-                         if j and not _excluded(j.company, exclude)]
+                per_page = int(cfg.get("results_per_page", 50))
+                found: list[Job] = []
+                for page in range(1, int(cfg.get("pages", 1)) + 1):
+                    if not budget.take():
+                        log(f"  Adzuna: request cap ({budget.limit}) reached")
+                        return jobs + found
+                    params = {"app_id": app_id, "app_key": app_key, "title_only": query,
+                              "max_days_old": int(cfg.get("max_days_old", 2)),
+                              "results_per_page": per_page,
+                              "sort_by": "date", "content-type": "application/json"}
+                    url = (f"https://api.adzuna.com/v1/api/jobs/{COUNTRY_PARAM[country]}"
+                           f"/search/{page}")
+                    try:
+                        r = client.get(url, params=params)
+                        r.raise_for_status()
+                        data = r.json().get("results") or []
+                    except Exception as e:  # noqa: BLE001
+                        log(f"  Adzuna {country} '{query}': {type(e).__name__}: {str(e)[:100]}")
+                        break
+                    found += [j for j in (parse_adzuna(d, country) for d in data)
+                              if j and not _excluded(j.company, exclude)]
+                    if len(data) < per_page:
+                        break      # last page
                 log(f"  Adzuna  {country:2} {query}: {len(found)}")
                 jobs += found
     return jobs

@@ -189,7 +189,7 @@ def screen(jobs: list[dict], cfg: dict, seen: set[str], now: datetime,
         if _match(job.get("title", ""), b["exclude_titles"]):
             rejected["not an engineering role"] += 1
             continue
-        track, why = resolve_track(job, tracks)
+        track, why = resolve_track(job, tracks, lenient=b.get("lenient_titles", False))
         if not track:
             rejected[why] += 1
             continue

@@ -6,6 +6,7 @@
     jobrollo batch                      # discover → screen → score → the best 20, per résumé
     jobrollo verify-companies           # check every companies.txt board answers
     jobrollo sponsors status|refresh|import-us|check   # visa-sponsor registers (UK, NL, US)
+    jobrollo f500                       # Fortune 500 roles → Excel of links to apply by hand
 """
 from __future__ import annotations
 
@@ -405,3 +406,101 @@ def find_boards_cmd(
         console.print(f"  … and {len(lines) - 40} more")
     console.print(f"{len(lines)} new boards " + ("found (dry run, nothing written)." if dry_run
                                                 else f"added to {path}."))
+
+
+F500_ADZUNA = ["AI Engineer", "Applied AI", "LLM", "GenAI", "Generative AI",
+               "Machine Learning Engineer", "ML Engineer", "NLP Engineer", "Forward Deployed",
+               "AI Solutions", "AI Architect", "AI Consultant", "Clinical AI", "Healthcare AI",
+               "AI Agent"]
+
+
+@app.command(name="f500")
+def f500_cmd(
+    days: int = typer.Option(14, help="Only roles posted in the last N days"),
+    pages: int = typer.Option(4, help="Adzuna result pages per search (50 roles each)"),
+    jsearch: bool = typer.Option(True, "--jsearch/--no-jsearch",
+                                 help="Also use JSearch (~8 of your monthly requests)"),
+    max_per_company: int = typer.Option(5, help="At most this many roles per company"),
+    include_senior: bool = typer.Option(False, "--include-senior",
+                                        help="Keep Senior titles too (normally skipped at "
+                                             "large companies)"),
+    refresh_list: bool = typer.Option(False, "--refresh-list",
+                                      help="Re-download the Fortune 500 company list"),
+    out: str = typer.Option(None, help="Excel file to write (default batches/f500_DATE.xlsx)"),
+    config: str = "secret.yaml",
+):
+    """Fortune 500 roles that fit your résumé tracks, as an Excel file of links to apply to by
+    hand (their Workday / iCIMS / own career sites can't be auto-filled). US only."""
+    from . import f500
+    from .batch.pipeline import score, screen
+
+    cfg = load_config(config)
+    if refresh_list or not os.path.exists(f500.LIST_PATH):
+        console.print("Downloading the Fortune 500 list…")
+        console.print(f"  {f500.refresh()} companies saved to {f500.LIST_PATH}")
+    reg = f500.load()
+    console.print(f"Fortune {len({e['name'] for e in reg.employers.values()})} "
+                  f"(list year {reg.fetched_at})")
+
+    agg = dict(cfg.get("aggregators") or {})
+    fcfg = cfg.get("f500") or {}
+    adz = {**(agg.get("adzuna") or {}), "enabled": True, "pages": pages, "max_days_old": days,
+           "max_requests_per_batch": fcfg.get("max_adzuna_requests", 80),
+           "queries": {"US": fcfg.get("adzuna_queries", F500_ADZUNA)}}
+    js = {**(agg.get("jsearch") or {}), "enabled": jsearch and bool(agg.get("jsearch")),
+          "date_posted": "week" if days <= 7 else "month",
+          "queries": {"US": fcfg.get("jsearch_queries")
+                      or ((agg.get("jsearch") or {}).get("queries") or {}).get("US", [])}}
+    agg.update(adzuna=adz, jsearch=js)
+    # Staffing agencies post on behalf of big companies; never list them as the company.
+    agg["exclude_employers"] = agg.get("exclude_employers") or []
+    console.print(f"Searching the job services (US, last {days} days)…")
+    market = search_all(agg, ["US"], log=lambda m: console.print(f"[dim]{m}[/]"))
+    jobs = enrich([j.as_dict() for j in market], [], cfg)
+    big = f500.keep_f500(jobs, reg)
+    console.print(f"  {len(market)} roles found; {len(big)} at Fortune 500 companies")
+    if include_senior:
+        for j in big:
+            j["tags"] = [t for t in j["tags"] if t != "size=large"] + ["size=mid"]
+
+    cfg.setdefault("batch", {}).update(countries=["US"], windows_hours=[days * 24],
+                                       lenient_titles=True)
+    tracker = Tracker(cfg.get("tracker_path", "tracker.json"))
+    regs = sponsor_data.ensure_fresh(["US"], batch_settings(cfg)["sponsor_data_dir"],
+                                     batch_settings(cfg)["sponsor_max_age_days"],
+                                     log=lambda m: console.print(f"[dim]{m}[/]"))
+    cands, rejected = screen(big, cfg, tracker.seen(), datetime.now(timezone.utc), sponsors=regs)
+    score(cands, cfg)
+    cands.sort(key=lambda c: (-c["fit"], c["age_hours"]))
+    per: dict[str, int] = {}
+    capped = []
+    for c in cands:
+        key = c["f500"]["name"]
+        per[key] = per.get(key, 0) + 1
+        if per[key] <= max_per_company:
+            capped.append(c)
+    if len(capped) < len(cands):
+        rejected[f"more than {max_per_company} at one company"] += len(cands) - len(capped)
+    cands = capped
+    f500.first_seen(cands)
+    path = out or os.path.join(batch_settings(cfg).get("out_dir", "batches"),
+                               f"f500_{datetime.now().strftime('%Y-%m-%d_%H%M%S')}.xlsx")
+    f500.write_xlsx(cands, path, dict(rejected.most_common()), len(market))
+
+    table = Table(title=f"{len(cands)} Fortune 500 roles for you")
+    for col in ("Fit", "Company", "Rank", "Title", "Yrs", "Posted", "Résumé", "New"):
+        table.add_column(col)
+    for c in cands[:25]:
+        table.add_row(str(c["fit"]), c["company"], str(c["f500"]["rank"]), c["title"],
+                      c.get("years", ""), f"{c['age_hours'] / 24:.0f}d", c["track"],
+                      "new" if c.get("new") else "")
+    console.print(table)
+    if len(cands) > 25:
+        console.print(f"[dim]…and {len(cands) - 25} more in the file.[/]")
+    if rejected:
+        console.print("[dim]Screened out: " + "; ".join(f"{n} {r}" for r, n in
+                                                        rejected.most_common()) + "[/]")
+    console.print(f"\n[bold green]Excel:[/] {os.path.abspath(path)}\n"
+                  "Open it, click [bold]Open[/] on a row to go to the job, and set Status as you "
+                  "apply. These aren't added to the tracker, so rerunning lists them again "
+                  "('New' marks roles first seen today).")

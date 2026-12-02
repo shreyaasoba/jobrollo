@@ -127,8 +127,11 @@ def llm_focused(description: str) -> bool:
     return llm_hits >= 2 and len(TRAINING_TERMS.findall(description)) < llm_hits
 
 
-def resolve_track(job: dict, tracks: list[dict]) -> tuple[dict | None, str]:
-    """First track whose titles match wins. Returns (track, reason-if-rejected)."""
+def resolve_track(job: dict, tracks: list[dict], lenient: bool = False) -> tuple[dict | None, str]:
+    """First track whose titles match wins. Returns (track, reason-if-rejected).
+
+    `lenient` keeps conditional titles whose (often truncated) description doesn't show LLM
+    work, noting `job["check"]` — for lists she reviews by hand."""
     title, desc = job.get("title", ""), job.get("description", "")
     health = None
     for t in tracks:
@@ -140,6 +143,9 @@ def resolve_track(job: dict, tracks: list[dict]) -> tuple[dict | None, str]:
                 return t, ""
         if t.get("conditional_titles") and _match(title, t["conditional_titles"]):
             if llm_focused(desc):
+                return t, ""
+            if lenient:
+                job["check"] = "check the description is LLM / GenAI work"
                 return t, ""
             return None, "title needs LLM product work; description doesn't show it"
     return None, "title not in any track"
