@@ -18,7 +18,7 @@ from ..discovery.ats_search import _match
 from ..discovery.aggregators import name_matches
 from ..tracker import pair_key, url_key
 from .geo import resolve_country
-from .rules import (blocker, cap_exempt, company_size, is_contract, level_ok,
+from .rules import (blocker, cap_exempt, company_size, is_contract, level_ok, years_required,
                     looks_like_startup, resolve_track)
 from .scoring import keyword_score, llm_score
 
@@ -39,6 +39,7 @@ DEFAULTS = {
     "allow_staff": False,
     "large_company_allow": [],
     "nonprofit_only": False,
+    "allow_junior": False,   # True: Junior / Associate / "Engineer I" titles (1-3 years) too
     "skip_contract": False,  # True drops C2C / 1099 / hourly / contract-to-hire posts;
                              # off by default: they're kept and labelled "contract: …"
     "startups_only": False,  # keep only size=startup companies (tag or posting evidence)
@@ -211,6 +212,7 @@ def screen(jobs: list[dict], cfg: dict, seen: set[str], now: datetime,
             rejected["contract / C2C / staffing vendor"] += 1
             continue
         job["contract"] = contract
+        job["years"] = years_required(job.get("description", ""))
         ev = sponsor_evidence(job, country, sponsors or {})
         if (country == "NL" and b["nl_require_sponsor"] and "NL" in (sponsors or {})
                 and not ev["on_register"]):
@@ -324,7 +326,8 @@ def render_markdown(batch: list[dict], name: str, rejected: Counter, n_found: in
             f" (contract: {j['contract']})" if j.get("contract") else "")
         apply = "auto" if j["apply_mode"] == "auto" else f"**by hand** ({j.get('source', '')})"
         why = j.get("why", "").replace("|", "/")
-        lines.append(f"| {i} | {j['fit']} | {company} | [{j['title']}]({j['url']}) | "
+        title = j["title"] + (f" ({j['years']})" if j.get("years") else "")
+        lines.append(f"| {i} | {j['fit']} | {company} | [{title}]({j['url']}) | "
                      f"{j['location']} ({j['country']}) | {j['age_hours']:.0f}h ago | "
                      f"{j['track']} | {apply} | {j.get('sponsor') or '—'} | {why} |")
     if rejected:

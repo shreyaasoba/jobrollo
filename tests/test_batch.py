@@ -61,10 +61,14 @@ def test_title_levels():
     assert title_level("AI Engineer II") == "mid"
     assert title_level("AI Engineer") == "mid"
     assert title_level("AI Engineer I") == "junior"
+    assert title_level("Associate AI Engineer") == "junior"
+    assert title_level("Senior Associate, AI") == "senior"
+    assert title_level("AI Engineer Intern") == "entry"
+    assert title_level("New Grad Software Engineer, AI") == "entry"
     assert title_level("Staff AI Engineer") == "staff"
     assert title_level("Principal AI Engineer") == "too_senior"
     assert title_level("AI Engineering Manager") == "too_senior"
-    assert title_level("AI Engineer Intern") == "junior"
+    assert title_level("AI Engineer Intern") == "entry"
     assert title_level("Founding AI Engineer") == "senior"
 
 
@@ -291,3 +295,18 @@ def test_contract_postings_kept_and_labelled_unless_skip_contract():
     picked, _, rejected = build_batch(jobs, cfg, set(), None, {}, now=NOW)
     assert [j["company"] for j in picked] == ["Legal"]
     assert rejected["contract / C2C / staffing vendor"] == 1
+
+
+def test_junior_titles_only_when_allowed_and_never_interns():
+    assert level_ok("Junior AI Engineer", "large", {})[0] is False
+    assert level_ok("Junior AI Engineer", "large", {"allow_junior": True})[0] is True
+    assert level_ok("AI Engineer I", "mid", {"allow_junior": True})[0] is True
+    assert level_ok("AI Engineer Intern", "mid", {"allow_junior": True}) == (False, "level: intern / new grad")
+
+
+def test_years_required():
+    from jobrollo.batch.rules import years_required
+    assert years_required("You have 1-3 years of experience building LLM apps.") == "1-3 yrs"
+    assert years_required("5+ years of professional experience; 7 years preferred experience") == "5+ yrs"
+    assert years_required("2 to 4 years of relevant industry experience") == "2-4 yrs"
+    assert years_required("We were founded 10 years ago. Salary $150k.") == ""

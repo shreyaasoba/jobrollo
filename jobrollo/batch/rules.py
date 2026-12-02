@@ -50,21 +50,24 @@ TOO_SENIOR = re.compile(
     r"\b(principal|distinguished|director|vp|vice president|head of|chief|fellow|"
     r"partner|manager|managing)\b", re.IGNORECASE)
 STAFF = re.compile(r"\bstaff\b", re.IGNORECASE)
-JUNIOR = re.compile(
-    r"\b(intern|internship|junior|jr\.?|new grad|graduate|entry[- ]level|apprentice|"
-    r"co-?op|student)\b", re.IGNORECASE)
+ENTRY = re.compile(   # never: internships, new-grad programmes, students
+    r"\b(intern|internship|new grad|graduate|apprentice|apprenticeship|co-?op|student|"
+    r"trainee|fellowship)\b", re.IGNORECASE)
+JUNIOR = re.compile(r"\b(junior|jr\.?|entry[- ]level|associate)\b", re.IGNORECASE)
 LEVEL_ONE = re.compile(r"\b(I|1)\s*$|\b(I|1)\s*[,(\-–]")  # "AI Engineer I", "Engineer I (Remote)"
 SENIOR = re.compile(r"\b(senior|sr\.?|lead|founding)\b", re.IGNORECASE)
 
 
 def title_level(title: str) -> str:
-    """'too_senior' | 'staff' | 'junior' | 'senior' | 'mid'."""
+    """'too_senior' | 'staff' | 'entry' | 'junior' | 'senior' | 'mid'."""
     if TOO_SENIOR.search(title):
         return "too_senior"
     if STAFF.search(title):
         return "staff"
-    if JUNIOR.search(title) or LEVEL_ONE.search(title):
-        return "junior"
+    if ENTRY.search(title):
+        return "entry"
+    if (JUNIOR.search(title) or LEVEL_ONE.search(title)) and not SENIOR.search(title):
+        return "junior"            # ("Senior Associate" is a senior consulting title)
     if SENIOR.search(title):
         return "senior"
     return "mid"
@@ -82,8 +85,10 @@ def level_ok(title: str, size: str, cfg: dict) -> tuple[bool, str]:
     level = title_level(title)
     if level == "too_senior":
         return False, "level: above target"
-    if level == "junior":
-        return False, "level: junior"
+    if level == "entry":
+        return False, "level: intern / new grad"
+    if level == "junior":   # Junior / Associate / "Engineer I": 1-3 years, if she wants them
+        return bool(cfg.get("allow_junior")), "level: junior"
     if level == "staff":
         return (bool(cfg.get("allow_staff")) and size != "large"), "level: staff"
     if size == "large" and level == "senior":
@@ -92,6 +97,22 @@ def level_ok(title: str, size: str, cfg: dict) -> tuple[bool, str]:
             return True, ""
         return False, "level: senior title at a large company"
     return True, ""
+
+
+YEARS = re.compile(
+    r"(?<![\d.$])(\d{1,2})\s*(?:(?:-|–|—|to)\s*(\d{1,2})\s*\+?|\+|\s*or more|\s*plus)?\s*"
+    r"(?:years?|yrs?)\b(?=[^.;\n]{0,80}?\bexperience)", re.IGNORECASE)
+
+
+def years_required(text: str) -> str:
+    """The experience a posting asks for, e.g. '1-3 yrs' or '5+ yrs' ('' if it doesn't say).
+    Takes the lowest requirement mentioned (the 'preferred' figure is usually higher)."""
+    found = []
+    for m in YEARS.finditer(text or ""):
+        lo, hi = int(m.group(1)), m.group(2)
+        if 0 < lo <= 20 and (not hi or lo < int(hi) <= 25):
+            found.append((lo, f"{lo}-{hi} yrs" if hi else f"{lo}+ yrs"))
+    return min(found)[1] if found else ""
 
 
 def is_health(job: dict) -> bool:

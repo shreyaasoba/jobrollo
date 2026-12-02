@@ -240,7 +240,8 @@ def batch(
     for j in picked:
         table.add_row(str(j["fit"]), j["company"] + (" ♥" if j["nonprofit"] else "")
                       + (" 🚀" if j.get("company_size") == "startup" else "")
-                      + (f" [contract: {j['contract']}]" if j.get("contract") else ""), j["title"],
+                      + (f" [contract: {j['contract']}]" if j.get("contract") else ""),
+                      j["title"] + (f" [dim]({j['years']})[/]" if j.get("years") else ""),
                       j["country"], f"{j['age_hours']:.0f}h", j["track"], j["apply_mode"],
                       j.get("sponsor") or "")
     console.print(table)
