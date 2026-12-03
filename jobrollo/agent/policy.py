@@ -48,6 +48,7 @@ class Policy:
         # Drafting an answer takes the local model 10-60 s. Optional questions nobody has
         # answered before ("Anything else?", "Pronouns") are skipped unless this is on.
         self.ai_for_optional = ai_for_optional
+        self._ai_labels: set[str] = set()   # questions whose answer the AI drafted
 
     def decide(self, obs: Observation, profile: dict, answers: dict, memory) -> Action:
         pending = obs.actionable()
@@ -97,13 +98,19 @@ class Policy:
 
         if fld.kind in ("text", "textarea"):
             value = value.split(ALT)[0]          # a text box takes your first answer
-        if source != "memory":
+        key = re.sub(r"\s+", " ", fld.label.strip().lower())
+        if source == "llm":
+            self._ai_labels.add(key)
+        elif source == "memory" and key in self._ai_labels:
+            source = "llm"                       # recalled, but the AI wrote it
+        if source not in ("memory",):
             memory.remember(fld.label, value, persist=source == "fact")
         tool = TOOL_FOR_KIND.get(fld.kind, "flag_for_human")
         if tool == "flag_for_human":
             return Action(tool="flag_for_human", ref=fld.ref,
                           reason=f"Unsupported field kind: {fld.kind}")
-        return Action(tool=tool, ref=fld.ref, value=value, reason="grounded answer")
+        return Action(tool=tool, ref=fld.ref, value=value, reason="grounded answer",
+                      source=source)
 
     @staticmethod
     def _field(obs: Observation, ref: str | None) -> Field | None:

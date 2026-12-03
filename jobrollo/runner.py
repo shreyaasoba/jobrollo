@@ -37,7 +37,7 @@ class Tab:
 
 
 def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
-        one_at_a_time: bool = False) -> None:
+        one_at_a_time: bool = False, auto_submit: str = "off") -> None:
     """Fill every job, each in its own tab, without waiting for the person between jobs.
 
     While she finishes flagged questions and submits in one tab, the next form is filled in
@@ -81,7 +81,7 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
                 board.wait(until_below=max_tabs)
             console.rule(f"[bold]{i}/{len(jobs)}  {job.get('company','')} — {job.get('title','')}")
             tab = _fill_one(job, i, context, agent, profile, answers, cfg, upload_name, gh_slugs,
-                            tracker)
+                            tracker, auto_submit)
             if tab:
                 board.add(tab)
             board.poll()
@@ -97,7 +97,7 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
 
 
 def _fill_one(job, n, context, agent, profile, answers, cfg, upload_name, gh_slugs,
-              tracker) -> Tab | None:
+              tracker, auto_submit: str = "off") -> Tab | None:
     resume = upload_copy(job.get("resume_path") or profile.get("resume_path", ""),
                          upload_name, job.get("track", "default"))
     agent.resume_path = resume
@@ -147,6 +147,25 @@ def _fill_one(job, n, context, agent, profile, answers, cfg, upload_name, gh_slu
         return Tab(job, page, n=n)
 
     _report(result)
+    if auto_submit in ("on", "dry_run"):
+        from . import submit
+        why_not = submit.ready(page, result)
+        if why_not:
+            console.print("[dim]Not auto-submitted: " + "; ".join(why_not) + "[/]")
+        elif auto_submit == "dry_run":
+            console.print(f"[bold magenta]Would auto-submit tab {n}[/] (dry run) — everything "
+                          "came from your answers. Submit it yourself to check.")
+            tracker.record(job, status="filled_parked", note="auto-submit dry run: ready")
+        else:
+            if submit.click_submit(page, _looks_submitted):
+                console.print(f"[bold green]✔ Auto-submitted[/] {job.get('company', '')} — "
+                              f"{job.get('title', '')} (every answer came from your files).")
+                tracker.record(job, status="submitted_auto", steps=result.steps,
+                               filled=result.filled)
+                page.close()
+                return None
+            console.print(f"[yellow]Tried to submit tab {n}, but no thank-you page appeared "
+                          "(a hidden question or an error?) — please check that tab.[/]")
     tracker.record(job, status="filled_parked", steps=result.steps, filled=result.filled,
                    flagged=[f.label for f in result.flagged], resume=result.resume_attached,
                    stopped=result.stopped_reason)

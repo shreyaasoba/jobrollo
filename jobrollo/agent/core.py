@@ -54,6 +54,7 @@ class AgentResult:
     filled: list[str] = field(default_factory=list)
     flagged: list[Flag] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    ai_drafted: list[str] = field(default_factory=list)   # filled with an AI-written answer
     resume_attached: bool = False
     steps: int = 0
     stopped_reason: str = ""
@@ -160,6 +161,8 @@ class Agent:
             res.resume_attached = out.ok
         elif out.ok:
             res.filled.append(self._label(obs, action.ref) or action.value or action.tool)
+            if action.source == "llm":
+                res.ai_drafted.append(self._label(obs, action.ref) or action.tool)
 
     @staticmethod
     def _label(obs: Observation, ref: str | None) -> str:

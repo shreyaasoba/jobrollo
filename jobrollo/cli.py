@@ -105,9 +105,15 @@ def apply(
     queue: str = typer.Option("queue.json", help="Queue file from `discover`"),
     one_at_a_time: bool = typer.Option(False, "--one-at-a-time",
                                        help="Wait for you after each form before the next"),
+    auto_submit: bool = typer.Option(False, "--auto-submit",
+                                     help="Submit forms where EVERY answer came from your files "
+                                          "(nothing for you, no AI-drafted text, no captcha)"),
+    submit_dry_run: bool = typer.Option(False, "--submit-dry-run",
+                                        help="Show which forms --auto-submit would submit, "
+                                             "without submitting"),
     config: str = "secret.yaml",
 ):
-    """Fill each job in its own tab and STOP before submit. Never submits.
+    """Fill each job in its own tab and stop before submit (unless you pass --auto-submit).
 
     Forms are filled one after another without waiting for you; finish and submit the open
     tabs in any order (runner.max_open_tabs caps how many wait at once)."""
@@ -123,11 +129,19 @@ def apply(
         console.print(f"[red]Résumé not found: {', '.join(sorted(missing)) or '(none set)'}[/]\n"
                       "Set profile.resume_path (or each track's `resume`) in secret.yaml.")
         raise typer.Exit(1)
-    console.print(
-        "[bold]JobRollo is human-gated.[/] It fills each form in its own tab and stops before "
-        "submit.\nYou review and submit every application yourself, in any order.\n"
-    )
-    run(jobs, profile, answers, llm, cfg, one_at_a_time=one_at_a_time)
+    mode = "dry_run" if submit_dry_run else "on" if auto_submit else "off"
+    if mode == "on":
+        console.print("[bold yellow]Auto-submit is ON:[/] a form is submitted only when nothing "
+                      "is left for you, no answer was drafted by the AI, the résumé is attached "
+                      "and there's no captcha. Every other form waits for you.\n")
+    elif mode == "dry_run":
+        console.print("[bold magenta]Auto-submit dry run:[/] JobRollo says which forms it WOULD "
+                      "submit, and submits none.\n")
+    else:
+        console.print(
+            "[bold]JobRollo is human-gated.[/] It fills each form in its own tab and stops "
+            "before submit.\nYou review and submit every application yourself, in any order.\n")
+    run(jobs, profile, answers, llm, cfg, one_at_a_time=one_at_a_time, auto_submit=mode)
 
 
 def apply_preset(cfg: dict, p: dict) -> None:

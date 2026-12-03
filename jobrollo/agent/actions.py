@@ -32,6 +32,7 @@ class Action(BaseModel):
     ref: Optional[str] = Field(None, description="Target field ref from the observation")
     value: Optional[str] = Field(None, description="Text to type, option to pick, etc.")
     reason: str = Field("", description="Why — especially required for flag_for_human")
+    source: str = Field("", description="Where the value came from: fact | memory | llm")
 
 
 class ActionResult(BaseModel):
