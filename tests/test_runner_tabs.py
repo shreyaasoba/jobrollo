@@ -15,12 +15,16 @@ class FakeTracker:
 class FakePage:
     def __init__(self, body="Apply for this job"):
         self.body, self.closed = body, False
+        self.url = "https://jobs.example.com/apply"
 
     def is_closed(self):
         return self.closed
 
     def inner_text(self, sel, timeout=None):
         return self.body
+
+    def query_selector(self, sel):
+        return object() if getattr(self, "has_form", False) and "file" in sel else None
 
     def close(self):
         self.closed = True
@@ -79,3 +83,26 @@ def test_salary_by_location_rules():
     assert salary_for(rules, "US", "Remote - US") == "$150,000 - $200,000"
     assert salary_for(rules, "US", "Austin, TX") == "$130,000 - $170,000"
     assert salary_for(rules, "UK", "London") is None
+
+
+def test_thank_you_for_your_interest_above_a_form_is_not_a_submission():
+    page = FakePage("Thank you for your interest in Acme! Apply below.")
+    page.has_form = True
+    assert runner._looks_submitted(page) is False
+    page.has_form = False
+    assert runner._looks_submitted(page) is True
+
+
+def test_browser_is_left_open_while_tabs_remain(monkeypatch):
+    class Ctx:
+        def __init__(self):
+            self.calls = 0
+
+        @property
+        def pages(self):
+            self.calls += 1
+            return [FakePage()] if self.calls < 3 else []   # she closes the window
+
+    ctx = Ctx()
+    runner.keep_open_until_closed(ctx, interval=0)
+    assert ctx.calls >= 3

@@ -68,9 +68,8 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
     board = TabBoard(tracker)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=b.get("headless", False),
-                                    slow_mo=b.get("slow_mo_ms", 0))
-        context = browser.new_context(accept_downloads=True)
+        context = open_browser(p, b)
+        starter = [pg for pg in context.pages]       # the blank tab a profile opens with
         # A field that can't be clicked fails in seconds instead of Playwright's 30 s default.
         context.set_default_timeout(r_cfg.get("action_timeout_ms", 4000))
 
@@ -84,6 +83,13 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
                             tracker, auto_submit)
             if tab:
                 board.add(tab)
+            for pg in starter:                      # tidy the empty start tab away
+                try:
+                    if pg.url in BLANK and len(context.pages) > 1:
+                        pg.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            starter = []
             board.poll()
             if i < len(jobs):
                 board.wait(seconds=b.get("throttle_between_jobs_s", 2))
@@ -92,8 +98,58 @@ def run(jobs: list[dict], profile: dict, answers: dict, llm, cfg: dict,
             console.print("\n[bold cyan]All forms are filled.[/] Finish and submit the open tabs in "
                           "any order; each is recorded when its thank-you page appears.")
             board.wait()
-        browser.close()
+        keep_open_until_closed(context)
+        try:
+            context.close()
+        except Exception:  # noqa: BLE001
+            pass
     console.print(f"\n[green]Done. Tracker: {tracker.path}[/]")
+
+
+BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")
+
+
+def open_browser(p, b: dict):
+    """Google Chrome with JobRollo's own profile (browser.profile_dir), so sign-ins (Gmail,
+    LinkedIn, Workday accounts) are remembered between runs. Chrome won't let automation use
+    your everyday profile, so this is a separate one: sign in once in its window."""
+    profile = os.path.abspath(os.path.expanduser(b.get("profile_dir", ".jobrollo_browser")))
+    os.makedirs(profile, exist_ok=True)
+    opts = dict(headless=b.get("headless", False), slow_mo=b.get("slow_mo_ms", 0),
+                accept_downloads=True, no_viewport=True,
+                ignore_default_args=["--enable-automation"],
+                args=["--disable-blink-features=AutomationControlled"])
+    channel = b.get("channel", "chrome")
+    try:
+        return p.chromium.launch_persistent_context(profile, channel=channel or None, **opts)
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "ProcessSingleton" in msg or "already in use" in msg or "SingletonLock" in msg:
+            raise SystemExit("The JobRollo browser profile is already open (another `jobrollo "
+                             "apply`?). Close that browser window first.") from e
+        console.print(f"[yellow]Couldn't start Google Chrome ({msg.splitlines()[0][:120]}); "
+                      "using Playwright's Chromium instead.[/]")
+        return p.chromium.launch_persistent_context(profile, **opts)
+
+
+def keep_open_until_closed(context, interval: float = 2.0) -> None:
+    """Never close the browser while tabs are still open: wait until she closes the window."""
+    def open_pages():
+        try:
+            return [pg for pg in context.pages if not pg.is_closed() and pg.url not in BLANK]
+        except Exception:  # noqa: BLE001 — browser already gone
+            return []
+    left = open_pages()
+    if not left:
+        return
+    console.print(f"\n[bold cyan]The browser stays open ({len(left)} tab(s)).[/] Finish what you "
+                  "like, then close the browser window — JobRollo ends when it's closed "
+                  "(or press Ctrl+C here).")
+    try:
+        while open_pages():
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        pass
 
 
 def _fill_one(job, n, context, agent, profile, answers, cfg, upload_name, gh_slugs,
@@ -251,8 +307,8 @@ class TabBoard:
                           f"{tab.job.get('title', '')} ({what})")
 
     def _stop_waiting(self) -> None:
-        console.print(f"[yellow]Stopped waiting; {len(self.tabs)} tab(s) left as filled, not "
-                      "submitted.[/]")
+        console.print(f"[yellow]Stopped tracking {len(self.tabs)} tab(s); they stay open in the "
+                      "browser (not recorded as submitted).[/]")
         self.tabs.clear()
 
 
@@ -353,7 +409,11 @@ SUBMITTED_TEXT = re.compile(
 def _looks_submitted(page) -> bool:
     """True when the page is an ATS 'thank you' page (the person submitted while we worked)."""
     try:
-        return bool(SUBMITTED_TEXT.search(page.inner_text("body", timeout=3000)))
+        if not SUBMITTED_TEXT.search(page.inner_text("body", timeout=3000)):
+            return False
+        # "Thank you for your interest in …" also appears ABOVE many forms: a page that still
+        # has the résumé upload is the form, not the thank-you page.
+        return not page.query_selector("input[type=file]")
     except Exception:  # noqa: BLE001
         return False
 

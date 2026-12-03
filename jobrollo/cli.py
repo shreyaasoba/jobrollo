@@ -7,6 +7,7 @@
     jobrollo verify-companies           # check every companies.txt board answers
     jobrollo sponsors status|refresh|import-us|check   # visa-sponsor registers (UK, NL, US)
     jobrollo f500                       # Fortune 500 roles → Excel of links to apply by hand
+    jobrollo browser                    # open JobRollo's Chrome profile to sign in once
 """
 from __future__ import annotations
 
@@ -105,9 +106,10 @@ def apply(
     queue: str = typer.Option("queue.json", help="Queue file from `discover`"),
     one_at_a_time: bool = typer.Option(False, "--one-at-a-time",
                                        help="Wait for you after each form before the next"),
-    auto_submit: bool = typer.Option(False, "--auto-submit",
+    auto_submit: bool = typer.Option(None, "--auto-submit/--no-auto-submit",
                                      help="Submit forms where EVERY answer came from your files "
-                                          "(nothing for you, no AI-drafted text, no captcha)"),
+                                          "(nothing for you, no AI-drafted text, no captcha). "
+                                          "Default: runner.auto_submit in secret.yaml"),
     submit_dry_run: bool = typer.Option(False, "--submit-dry-run",
                                         help="Show which forms --auto-submit would submit, "
                                              "without submitting"),
@@ -129,6 +131,8 @@ def apply(
         console.print(f"[red]Résumé not found: {', '.join(sorted(missing)) or '(none set)'}[/]\n"
                       "Set profile.resume_path (or each track's `resume`) in secret.yaml.")
         raise typer.Exit(1)
+    if auto_submit is None:
+        auto_submit = bool((cfg.get("runner") or {}).get("auto_submit", False))
     mode = "dry_run" if submit_dry_run else "on" if auto_submit else "off"
     if mode == "on":
         console.print("[bold yellow]Auto-submit is ON:[/] a form is submitted only when nothing "
@@ -525,3 +529,26 @@ def f500_cmd(
                   "Open it, click [bold]Open[/] on a row to go to the job, and set Status as you "
                   "apply. These aren't added to the tracker, so rerunning lists them again "
                   "('New' marks roles first seen today).")
+
+
+@app.command(name="browser")
+def browser_cmd(url: str = typer.Argument("https://accounts.google.com/",
+                                          help="Page to open (default: Google sign-in)"),
+                config: str = "secret.yaml"):
+    """Open JobRollo's own Chrome profile so you can sign in (Gmail, LinkedIn, Workday…) once.
+    Sign-ins are remembered for every `jobrollo apply`. Close the window when you're done."""
+    from playwright.sync_api import sync_playwright
+    from .runner import keep_open_until_closed, open_browser
+
+    cfg = load_config(config)
+    with sync_playwright() as p:
+        context = open_browser(p, cfg.get("browser") or {})
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto(url)
+        console.print("Sign in to whatever you like in this window (Gmail, LinkedIn, Workday "
+                      "accounts). Close the window when you're done — it's all remembered.")
+        keep_open_until_closed(context)
+        try:
+            context.close()
+        except Exception:  # noqa: BLE001
+            pass

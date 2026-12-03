@@ -50,3 +50,6 @@ my_answers.yaml
 
 # Personal interview prep
 INTERVIEW_PREP.md
+
+# JobRollo Chrome profile (your sign-ins)
+.jobrollo_browser/
