@@ -28,8 +28,8 @@ their verified profile and a form question. Rules you must never break:
 3. Questions about skills, tools, technologies, or experience ARE answerable when the profile
    names them: answer from the tools and work it describes (e.g. which AI models, frameworks
    and services the candidate uses at their current job, and for what). Questions about
-   location, time zone or region ARE answerable from the profile's city/state (e.g. Portland,
-   Oregon is on the US West Coast, not the East Coast).
+   location, time zone or region ARE answerable from the profile's city/state (e.g. Denver,
+   Colorado is in US Mountain Time, not Eastern Time).
 4. Prefer concise, specific, professional answers. Match the requested length.
 5. Never exaggerate. A modest true answer beats an impressive false one.
 Return only the answer text (or {ASK_HUMAN}). No preamble, no quotes."""

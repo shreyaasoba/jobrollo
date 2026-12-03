@@ -37,7 +37,7 @@ def _job(title, company="Acme", location="Remote - US", hours=5, desc=LLM_JD, ta
 # ---- geo ----------------------------------------------------------------------------------
 
 def test_countries_resolve():
-    assert resolve_country("Portland, OR", "", ALLOWED) == "US"
+    assert resolve_country("Salem, OR", "", ALLOWED) == "US"
     assert resolve_country("Remote - US", "", ALLOWED) == "US"
     assert resolve_country("Remote", "", ALLOWED) == "US"
     assert resolve_country("London, UK", "", ALLOWED) == "UK"

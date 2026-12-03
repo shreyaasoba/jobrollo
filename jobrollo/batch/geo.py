@@ -40,7 +40,7 @@ PATTERNS: dict[str, list[str]] = {
     "BH": [r"\bbahrain\b", r"\bmanama\b"],
 }
 _COMPILED = {code: [re.compile(p, re.IGNORECASE) for p in pats] for code, pats in PATTERNS.items()}
-# State abbreviations are case-sensitive ("Portland, OR", not the word "or").
+# State abbreviations are case-sensitive ("Salem, OR", not the word "or").
 _US_ABBR = re.compile(r",\s*(" + "|".join(US_ABBR) + r")\b")
 
 # Countries/regions that, when named, mean the role is NOT in an allowed country.
